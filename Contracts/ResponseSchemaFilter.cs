@@ -20,7 +20,10 @@ public sealed class ResponseSchemaFilter : ISchemaFilter
         typeof(PageContentResponse),
         typeof(PublishedPageSummary),
         typeof(AuthorSessionResponse),
-        typeof(AuthorPasskeyResponse)
+        typeof(AuthorPasskeyResponse),
+        typeof(DuplicateRegistrationCheckResponse),
+        typeof(SelfRegistrationOptionsResponse),
+        typeof(SelfRegistrationResponse)
     ];
 
     public void Apply(OpenApiSchema schema, SchemaFilterContext context)

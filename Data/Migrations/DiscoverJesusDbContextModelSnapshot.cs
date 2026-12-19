@@ -553,6 +553,43 @@ namespace DiscoverJesus.Api.Data.Migrations
                     b.ToTable("PageContentRevisions");
                 });
 
+            modelBuilder.Entity("DiscoverJesus.Api.Models.RegisteredAccountProfile", b =>
+                {
+                    b.Property<Guid>("AccountId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("Email")
+                        .IsRequired()
+                        .HasMaxLength(320)
+                        .HasColumnType("nvarchar(320)");
+
+                    b.Property<DateTimeOffset?>("EmailVerifiedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("Mobile")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
+                    b.Property<DateTimeOffset?>("MobileVerifiedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("nvarchar(256)");
+
+                    b.Property<byte[]>("NormalizedMobile")
+                        .IsRequired()
+                        .HasColumnType("varbinary(128)");
+
+                    b.HasKey("AccountId");
+
+                    b.HasIndex("NormalizedMobile");
+
+                    b.ToTable("RegisteredAccountProfiles");
+                });
+
             modelBuilder.Entity("DiscoverJesus.Api.Models.ReusableComponentDefinition", b =>
                 {
                     b.Property<int>("Id")
@@ -855,6 +892,15 @@ namespace DiscoverJesus.Api.Data.Migrations
                         .IsRequired();
 
                     b.Navigation("Page");
+                });
+
+            modelBuilder.Entity("DiscoverJesus.Api.Models.RegisteredAccountProfile", b =>
+                {
+                    b.HasOne("DiscoverJesus.Api.Models.AuthorAccount", null)
+                        .WithOne()
+                        .HasForeignKey("DiscoverJesus.Api.Models.RegisteredAccountProfile", "AccountId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("DiscoverJesus.Api.Models.ReusableComponentDraft", b =>

@@ -83,12 +83,22 @@ credential, and audit records before retrying.
 
 The API uses the pinned `Fido2` and `Fido2.AspNet` 4.3.3 packages. Configure
 `WebAuthn:RPID`, `WebAuthn:RPName`, and the exact `WebAuthn:Origins` array.
-In Production, `Cors:AllowedOrigins` must exactly match `WebAuthn:Origins`;
-credentialed CORS is never enabled for arbitrary origins. Development defaults
+In Production, exactly one `Cors:AllowedOrigins` entry is required and it
+must also be explicitly listed in `WebAuthn:Origins`; credentialed CORS is
+never enabled for arbitrary origins. Development defaults
 are limited to the local `localhost` Studio origin. Configure the production
 development RP ID as `studio-dev.onebreathpeople.com` and the origin as
 `https://studio-dev.onebreathpeople.com` for the accepted development
 environment. Production must use its own Studio RP ID and origin.
+
+The local STORY-028 work also permits an explicitly configured origin whose
+host is a subdomain of the RP ID, supporting the proposed shared parent-domain
+direction. This does not automatically allow other subdomains, alter deployed
+configuration, or establish native iOS compatibility. Additional WebAuthn
+origins must be configured explicitly and validated against the RP ID; they
+do not automatically become CORS origins. A native iOS origin is not yet
+verified on a device. Adding a WebAuthn origin permits ceremonies from that
+origin and requires security review, even when it is not allowed by CORS.
 
 An operator invitation is single-use, expires after 24 hours, and is stored
 only as a cryptographic hash. WebAuthn challenges are durable, expire after
@@ -117,6 +127,16 @@ requests per minute per client IP; authoring routes are limited to thirty.
 
 ## Data model
 
+- **Registered account profiles** have a one-to-one link to an account and
+  store a name, email, and mobile number without requiring those values to be
+  unique. Nullable verification timestamps represent unverified contact
+  channels when unset. The local model limits these fields to 256, 320, and
+  64 characters, respectively, and the registration endpoints enforce those
+  limits. An internal duplicate lookup uses an indexed, normalized
+  mobile number to find candidates and checks all three details in application
+  code. The binary lookup key contains contact data and must be protected as
+  such. Contact verification is not implemented.
+  The migration must be applied separately before the table exists.
 - **Pages** have unique URL slugs, titles, and a publication flag.
 - **Reusable components** have globally unique friendly names and stable public
   UUIDs, locale-specific drafts, and immutable, numbered published revisions.
@@ -144,6 +164,142 @@ names, and action names are unique within their parent.
 The legacy page/component CRUD API remains available and continues to return
 page-owned inline components. The new page-content routes are additive; existing
 inline component records are not automatically copied into `sections`.
+
+## Registration duplicate check
+
+`POST /api/registration/duplicate-check` is disabled by default and returns
+`503` until `Registration:EnableDuplicateCheck` is explicitly enabled. When
+enabled, it returns only whether the submitted name, email, and mobile all
+match an account; it does not verify contact ownership or create an account.
+Responses use `Cache-Control: no-store`. The endpoint has a separate limit of
+10 requests per minute per direct client IP. Distributed requests and reverse
+proxies can weaken this control; review further abuse controls and trusted
+proxy configuration before enabling it in a hosted environment. Do not log
+request bodies or lookup keys. See [Registration.http](Registration.http) for
+example requests.
+
+## Passkey self-registration (development work in progress)
+
+`POST /api/registration/passkey/options` and `POST /api/registration/passkey`
+are disabled by default; enabling them requires
+`Registration:EnableSelfRegistration`. Starting checks for an existing full
+profile match and returns `409` unless the client confirms an intentional
+duplicate. The check is made when options are requested, not atomically with
+other simultaneous registrations. The response includes a five-minute
+challenge, WebAuthn creation options, and an encrypted continuation that binds
+the submitted details to the ceremony. Keep the continuation in memory, send
+it only to this API over HTTPS, and do not log it or request bodies. The
+challenge table stores a hash of the continuation, not the pending profile or
+options. After completion, it also records the account and credential hash
+needed to recognize the original credential on a retry.
+
+Completion verifies the credential, user verification, and the original
+challenge before creating the account, unverified profile, and passkey
+together. The consumed challenge uses optimistic concurrency. The response
+does not establish an authenticated session or grant authoring privileges;
+reader sign-in is not implemented. Existing author sign-in continues to
+require an authoring grant. If a completion response is lost, the client can
+retry the same continuation and credential while the original five-minute
+challenge is valid; the API re-verifies the credential and returns the same
+account without creating another. A different credential, revoked credential,
+invalid continuation, or expired challenge is rejected. This retry does not
+recover an outcome after expiry or app data loss. The API does not remove
+expired challenge rows automatically. Although these rows contain no pending
+profile details, a retention and cleanup plan and additional abuse controls
+are required before broader hosted use.
+
+The continuation relies on ASP.NET Core Data Protection. Before enabling this
+in any hosted environment, configure and protect a durable, shared key ring
+and application discriminator appropriate to that environment; losing or
+changing keys interrupts pending registrations. Review proxy-aware rate
+limits, deployment configuration, Apple associated domains, exact WebAuthn
+origins, and database transactions. On 2026-12-09 the owner reported that
+`SqlServerMigrationAllowsIdenticalUnverifiedProfiles` passed against an
+explicitly disposable SQL Server catalog, covering the migration chain and
+duplicate unverified profile storage and lookup. On 2026-12-10 the owner also
+reported that `SqlServerSelfRegistrationCreatesGrantlessAccountsAndSupportsRetry`
+passed against the disposable catalog, covering software-generated passkey
+completion and retry. On 2026-12-11 the owner reported that
+`SqlServerConcurrentCompletionAndFailedSaveRemainAtomic` passed against that
+catalog, covering one coordinated two-request race and one injected save
+failure and retry. This is not exhaustive concurrency or failure validation.
+On 2026-12-19, the owner reported completing one physical iPhone registration
+against the hosted development API. A read-only database check confirmed an
+active account and passkey, with no authoring grants or session. Durable
+key-ring recovery and additional hosted scenarios remain unverified.
+
+### Local file-based Data Protection configuration
+
+The local backend can persist Data Protection keys to a directory and encrypt
+them with a PFX certificate. Outside `Development` and the test-only `Testing`
+environment, enabling self-registration requires all of:
+
+- `Registration:DataProtection:KeyRingPath`: an existing, absolute directory.
+- `Registration:DataProtection:ApplicationName`: a stable application name.
+- `Registration:DataProtection:CertificatePath`: an absolute PFX path.
+- `Registration:DataProtection:CertificatePassword`: the PFX password.
+
+Provide passwords through protected host configuration, not checked-in files,
+command-line arguments, or logs. Environment variable names use double
+underscores (for example `Registration__DataProtection__CertificatePassword`).
+The certificate must have an RSA private key and be currently valid. If any
+Data Protection settings are supplied, all required settings are checked even
+when registration is disabled. With no settings, disabled registration retains
+the framework default; `Development` and `Testing` can also use that default
+when registration is enabled. Do not use the test-only exemption on a host.
+This configures Data Protection for the whole application, not only
+registration. Changing an existing key ring or application name can invalidate
+authentication cookies and other protected data; plan and validate the
+transition before applying it to an existing deployment.
+
+Paths are checked lexically against the application content root; this does not
+resolve symbolic links or verify which folders IIS serves. Independently verify
+that the actual key ring and PFX are outside every served location and restrict
+access to the files, password, and backups. On Windows the PFX is loaded with
+an ephemeral key set; on macOS, where that flag is unsupported, the platform
+default is used. Windows/IIS loading and permissions are not yet verified.
+
+For rotation, configure each older PFX using
+`Registration:DataProtection:PreviousCertificates:0:Path` and
+`Registration:DataProtection:PreviousCertificates:0:Password` (increment the
+index for additional certificates). New keys use the current certificate;
+previous certificates may be expired but must retain their RSA private keys.
+Keep the application name, key ring, and required certificates together for
+restart and restoration. Local macOS tests used separate in-process hosts and
+a copied key ring to check restart, restoration, and rotation; they do not prove
+host backup, Windows behavior, or a server migration.
+
+The hosting provider has proposed a certificate-protected key ring outside the
+served site root, but reports account-level rather than app-pool-only
+isolation. Its file access, password protection, backup, and restoration have
+not been verified. A shared writable key ring also permits tampering by other
+processes with write access even if key files are encrypted. The provider's
+claim that a file-loaded PFX is app-only needs clarification. Do not remove
+old decryption certificates solely because Data Protection keys expire:
+[expired keys may still decrypt data](https://learn.microsoft.com/en-us/aspnet/core/security/data-protection/implementation/key-management?view=aspnetcore-10.0).
+Retain the certificates needed by protected payloads and restorable backups,
+and verify rotation and restoration before retiring them. The local file-based
+implementation has not been configured or approved on the host; the proposed
+database-based option has not been implemented.
+
+### Registration database permission preflight
+
+The previous development API permission candidate predates self-registration.
+Review the actual API identity's effective permissions after the profile
+migration and before enabling registration. The local service reads
+`RegisteredAccountProfiles`, `AuthorWebAuthnChallenges`, and `AuthorPasskeys`;
+inserts into `AuthorWebAuthnChallenges`, `AuthorAccounts`,
+`RegisteredAccountProfiles`, `AuthorPasskeys`, and `AuthorAccountAudits`;
+and updates `AuthorWebAuthnChallenges.ConsumedAt`, `AccountId`, `OptionsJson`,
+and `Version`. In particular, the earlier candidate did not list inserts
+into `AuthorAccounts` or `RegisteredAccountProfiles`, or updates to the
+challenge's `AccountId` and `OptionsJson`. This source-level inventory is not
+a verified or complete grant script, and the reported SQL tests did not
+establish that the hosted API login can perform these operations. The proposed
+database-backed Data Protection key ring would need separate permissions if
+adopted. Validate the narrowly scoped permissions and real registration and
+retry workflows on an approved disposable database before proposing any
+development permission change; no grant or database change is authorized here.
 
 ## API
 
@@ -174,6 +330,8 @@ All resource endpoints are under `/api`.
 | GET | `/health` | API availability check |
 | POST | `/auth/invitations/registration-options`, `/auth/invitations/registration` | Enroll a passkey with a one-time operator invitation |
 | POST | `/auth/sign-in/options`, `/auth/sign-in` | Start and complete username-less passkey sign-in |
+| POST | `/registration/duplicate-check` | Check all registration details for a match when explicitly enabled |
+| POST | `/registration/passkey/options`, `/registration/passkey` | Start and complete disabled-by-default passkey self-registration |
 | GET, POST | `/auth/session`, `/auth/sign-out` | Read the current session/CSRF token or revoke the session |
 | GET, POST, DELETE | `/auth/passkeys`, `/auth/passkeys/registration-options`, `/auth/passkeys/{passkeyId}` | List, add, or revoke an author's passkeys |
 
@@ -303,9 +461,15 @@ dotnet test DiscoverJesus.sln
 
 The test host ignores the configured catalog and creates uniquely named
 `DiscoverJesusTest_...` databases, then drops each database when its test
-finishes. It refuses to run unless the configured catalog is exactly
-`DiscoverJesusCi`, to avoid modifying a developer or production database. Stop
-and remove the local container when finished:
+finishes. It defaults to requiring the configured catalog to be exactly
+`DiscoverJesusCi`, to avoid modifying a developer or production database. For
+a dedicated disposable SQL Server that uses another catalog name, set
+`DISCOVERJESUS_TEST_SQLSERVER_BASE_DATABASE` to that exact catalog in the same
+shell as the connection string. The test still connects to `master` to create
+and drop only its own uniquely named databases; the named base database is not
+migrated or modified. The SQL login must have permission to create and drop
+databases. Never set the override for a shared or production server. Stop and
+remove the local container when finished:
 
 ```sh
 docker rm -f discover-jesus-test-sqlserver
@@ -317,6 +481,59 @@ unset MSSQL_SA_PASSWORD ConnectionStrings__DefaultConnection
 not connect to the database. The existing service unit tests continue using EF
 Core InMemory; endpoint integration tests run through `WebApplicationFactory`
 against SQL Server.
+
+### Targeted registration tests in an existing empty disposable catalog
+
+For a provider that cannot create databases through `master`, the
+`SqlServerMigrationAllowsIdenticalUnverifiedProfiles` and
+`SqlServerSelfRegistrationCreatesGrantlessAccountsAndSupportsRetry`, and
+`SqlServerConcurrentCompletionAndFailedSaveRemainAtomic` tests support an
+opt-in existing-catalog mode. Run only one per empty catalog.
+Use only a catalog dedicated to the selected test, never
+an application, shared, or production database. The operator must confirm
+that it is empty and that no other process uses it during the test. The login
+needs database-level `VIEW DEFINITION` for the preflight, permission to acquire
+an application lock, and permissions required by all migrations and test data
+operations. The provider may restrict these permissions.
+
+Set `ConnectionStrings__DefaultConnection` securely to the disposable catalog,
+then set `DISCOVERJESUS_TEST_SQLSERVER_BASE_DATABASE` to its exact catalog
+name and explicitly select the mode:
+
+```sh
+export DISCOVERJESUS_TEST_SQLSERVER_MODE=empty-catalog
+dotnet test Tests/DiscoverJesus.Api.Tests.csproj --no-restore --filter "FullyQualifiedName~SqlServerMigrationAllowsIdenticalUnverifiedProfiles"
+unset DISCOVERJESUS_TEST_SQLSERVER_MODE
+```
+
+For completion and retry validation, select
+`FullyQualifiedName~SqlServerSelfRegistrationCreatesGrantlessAccountsAndSupportsRetry`
+instead. This uses software-generated WebAuthn attestations through the
+in-process registration endpoints, enables self-registration only in that test
+host, and checks invalid-origin rejection, account/profile/passkey persistence,
+same-response retry without duplicate records, intentional duplicate profiles,
+and absence of authoring grants or sessions. It does not test native iOS,
+hosted API configuration, concurrent completions, or transaction rollback.
+The owner reported that this SQL-backed completion test passed on 2026-12-10.
+
+The separate `SqlServerConcurrentCompletionAndFailedSaveRemainAtomic` test
+coordinates two completion requests at the save boundary and injects a SQL
+error into an account-audit insert to check rollback and retry. The owner
+reported that this test passed against the disposable catalog on 2026-12-11.
+It uses test-only interceptors and does not change application configuration.
+
+The test verifies the catalog name and metadata visibility, obtains a
+catalog-scoped application lock against concurrent runs of this workflow, and
+refuses to proceed if user-defined objects, types, or database triggers are
+present. The lock does not prevent unrelated clients from changing the
+catalog; exclusive use is still required. It applies the full migration chain
+and creates synthetic accounts and profiles. It never drops the catalog or
+removes the created objects or data, including after failure. The resulting
+catalog is not empty, so a repeat requires a separately prepared empty
+disposable catalog. Other SQL integration tests reject this mode; do not run
+the full suite with it enabled. The owner reported a successful run of the
+migration/profile test in this mode on 2026-12-09, the completion/retry test
+on 2026-12-10, and the concurrency/rollback test on 2026-12-11.
 
 ## OpenAPI contract verification
 

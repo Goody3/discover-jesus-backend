@@ -19,6 +19,7 @@ public sealed class DiscoverJesusDbContext(DbContextOptions<DiscoverJesusDbConte
     public DbSet<PageContentRevision> PageContentRevisions => Set<PageContentRevision>();
     public DbSet<PageComponentReference> PageComponentReferences => Set<PageComponentReference>();
     public DbSet<AuthorAccount> AuthorAccounts => Set<AuthorAccount>();
+    public DbSet<RegisteredAccountProfile> RegisteredAccountProfiles => Set<RegisteredAccountProfile>();
     public DbSet<AuthorGrant> AuthorGrants => Set<AuthorGrant>();
     public DbSet<AuthorAccountAudit> AuthorAccountAudits => Set<AuthorAccountAudit>();
     public DbSet<AuthorPasskeyInvitation> AuthorPasskeyInvitations => Set<AuthorPasskeyInvitation>();
@@ -34,6 +35,19 @@ public sealed class DiscoverJesusDbContext(DbContextOptions<DiscoverJesusDbConte
             entity.HasKey(account => account.Id);
             entity.Property(account => account.Id).ValueGeneratedNever();
             entity.Property(account => account.Version).IsConcurrencyToken();
+        });
+
+        modelBuilder.Entity<RegisteredAccountProfile>(entity =>
+        {
+            entity.HasKey(profile => profile.AccountId);
+            entity.Property(profile => profile.AccountId).ValueGeneratedNever();
+            entity.Property(profile => profile.Name).HasMaxLength(256).IsRequired();
+            entity.Property(profile => profile.Email).HasMaxLength(320).IsRequired();
+            entity.Property(profile => profile.Mobile).HasMaxLength(64).IsRequired();
+            entity.Property(profile => profile.NormalizedMobile).HasColumnType("varbinary(128)").IsRequired();
+            entity.HasIndex(profile => profile.NormalizedMobile);
+            entity.HasOne<AuthorAccount>().WithOne().HasForeignKey<RegisteredAccountProfile>(profile => profile.AccountId)
+                .OnDelete(DeleteBehavior.NoAction);
         });
 
         modelBuilder.Entity<AuthorGrant>(entity =>

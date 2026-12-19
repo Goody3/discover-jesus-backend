@@ -1958,6 +1958,201 @@
         ]
       }
     },
+    "/api/registration/duplicate-check": {
+      "post": {
+        "tags": [
+          "Registration"
+        ],
+        "summary": "Check whether all registration details match an existing account",
+        "description": "Only available when explicitly enabled. A match requires all three details, ignoring case and surrounding whitespace in name and email and spaces, parentheses, dashes, and periods in mobile numbers. No country code is assumed. The result does not verify contact ownership. Responses are not cached; requests are rate limited.",
+        "operationId": "CheckDuplicateRegistration",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DuplicateRegistrationCheckRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DuplicateRegistrationCheckResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too Many Requests"
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/registration/passkey/options": {
+      "post": {
+        "tags": [
+          "Registration"
+        ],
+        "summary": "Start passkey self-registration",
+        "description": "Disabled by default. Checks for a matching profile and requires explicit confirmation to continue unchanged. The continuation contains encrypted registration details; do not log or cache it. No account is created until the passkey is verified.",
+        "operationId": "StartSelfRegistration",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartSelfRegistrationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SelfRegistrationOptionsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too Many Requests"
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/registration/passkey": {
+      "post": {
+        "tags": [
+          "Registration"
+        ],
+        "summary": "Complete passkey self-registration",
+        "description": "Disabled by default. Verifies and consumes the pending challenge, then creates a standard account with unverified contact details and no authoring grants. While the challenge is valid, retrying the same verified credential returns the existing account; no session is issued.",
+        "operationId": "CompleteSelfRegistration",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CompleteSelfRegistrationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SelfRegistrationResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too Many Requests"
+          },
+          "503": {
+            "description": "Service Unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/reusable-components": {
       "get": {
         "tags": [
@@ -3078,6 +3273,29 @@
         },
         "additionalProperties": false
       },
+      "CompleteSelfRegistrationRequest": {
+        "required": [
+          "challengeId",
+          "continuation",
+          "credential"
+        ],
+        "type": "object",
+        "properties": {
+          "challengeId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "continuation": {
+            "maxLength": 16384,
+            "minLength": 1,
+            "type": "string"
+          },
+          "credential": {
+            "$ref": "#/components/schemas/AuthenticatorAttestationRawResponse"
+          }
+        },
+        "additionalProperties": false
+      },
       "CompleteSignInRequest": {
         "type": "object",
         "properties": {
@@ -3304,6 +3522,47 @@
           "userVerificationRequired"
         ],
         "type": "string"
+      },
+      "DuplicateRegistrationCheckRequest": {
+        "required": [
+          "email",
+          "mobile",
+          "name"
+        ],
+        "type": "object",
+        "properties": {
+          "name": {
+            "maxLength": 256,
+            "minLength": 1,
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "email": {
+            "maxLength": 320,
+            "minLength": 1,
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "mobile": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "\\S",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "DuplicateRegistrationCheckResponse": {
+        "required": [
+          "isDuplicate"
+        ],
+        "type": "object",
+        "properties": {
+          "isDuplicate": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
       },
       "Fido2User": {
         "type": "object",
@@ -3735,6 +3994,72 @@
           "createdAt": {
             "type": "string",
             "format": "date-time"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SelfRegistrationOptionsResponse": {
+        "required": [
+          "challengeId",
+          "continuation",
+          "options"
+        ],
+        "type": "object",
+        "properties": {
+          "challengeId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "continuation": {
+            "type": "string"
+          },
+          "options": {
+            "$ref": "#/components/schemas/CredentialCreateOptions"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SelfRegistrationResponse": {
+        "required": [
+          "accountId"
+        ],
+        "type": "object",
+        "properties": {
+          "accountId": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "additionalProperties": false
+      },
+      "StartSelfRegistrationRequest": {
+        "required": [
+          "email",
+          "mobile",
+          "name"
+        ],
+        "type": "object",
+        "properties": {
+          "name": {
+            "maxLength": 256,
+            "minLength": 1,
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "email": {
+            "maxLength": 320,
+            "minLength": 1,
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "mobile": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": "\\S",
+            "type": "string"
+          },
+          "confirmDuplicate": {
+            "type": "boolean"
           }
         },
         "additionalProperties": false
