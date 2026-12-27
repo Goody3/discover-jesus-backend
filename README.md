@@ -70,14 +70,40 @@ dotnet run --project Tools/AuthorAccounts -- "$DEV_SQL_SERVER" "$DEV_SQL_DATABAS
 dotnet run --project Tools/AuthorAccounts -- "$DEV_SQL_SERVER" "$DEV_SQL_DATABASE" revoke-passkey "$ACCOUNT_ID" "$PASSKEY_ID"
 ```
 
-Set `ACCOUNT_ID` to the UUID printed by `provision`. The server and database
-arguments must match the configured connection target. Use `Publisher` for
-an explicit publisher grant. Deliver an invitation token out of band and do
-not put it in source control or logs. For recovery, revoke the lost passkey,
-then issue a new invitation; invitation issuance is refused while the account
-has any active passkey. `list-passkeys` reports the passkey ID needed for
-revocation. If an operation does not confirm success, reconcile the account,
-credential, and audit records before retrying.
+Set `ACCOUNT_ID` to the UUID printed by `provision` or returned by a
+self-registration. For a self-registered user, grant the existing account
+instead of provisioning a second one; no invitation is needed for an existing
+passkey. An account ID and unverified contact details are not proof of identity.
+Establish a trusted process for identifying the intended user before granting
+access. For initial development authors, the owner selected supervised
+in-person registration: the operator observes registration and records the
+displayed account ID, independently establishes the person's identity, and
+approves the requested role before granting it. The account-to-person link
+belongs in the restricted, encrypted local record. This does not establish
+ownership of an existing account whose registration was not observed, or
+resolve production verification or reader-account recovery.
+The account service used by the operator tool has local in-memory and
+disposable SQL Server test coverage for self-registered accounts; the operator
+tool itself has not been validated against hosted SQL Server.
+The server and database arguments must match the configured connection target. Use `Publisher` for
+an explicit publisher grant. For initial development authors who lose all
+passkeys, the owner selected operator-assisted recovery only after an operator
+who personally knows the person verifies them in person against a prior
+account-to-person record in restricted, encrypted local storage. Deny recovery
+if that link cannot be established; contact details and the account ID alone are
+not proof. The owner selected a macOS Disk Utility encrypted disk image for the
+record. It was created and a saved Keychain credential was removed so reopening
+requires a password; no real records have been added. Access controls, backup,
+and key management remain to be established; do not put the record in source
+control. After verification,
+revoke all lost active passkeys, then issue a recovery invitation; issuance is
+refused while any passkey remains active. Invitations also require an enabled
+account with an authoring grant, so this does not provide reader-account
+recovery. Deliver the one-time token out of band and do not put it in source
+control or logs.
+`list-passkeys` reports the passkey IDs needed for revocation. If an operation
+does not confirm success, reconcile the account, credential, and audit records
+before retrying. This process has not been validated in the hosted environment.
 
 ## Author authentication and authorization (STORY-022, STORY-025)
 
@@ -183,12 +209,16 @@ example requests.
 `POST /api/registration/passkey/options` and `POST /api/registration/passkey`
 are disabled by default; enabling them requires
 `Registration:EnableSelfRegistration`. Starting checks for an existing full
-profile match and returns `409` unless the client confirms an intentional
-duplicate. The check is made when options are requested, not atomically with
-other simultaneous registrations. The response includes a five-minute
-challenge, WebAuthn creation options, and an encrypted continuation that binds
-the submitted details to the ceremony. Keep the continuation in memory, send
-it only to this API over HTTPS, and do not log it or request bodies. The
+profile match and returns `409`; the legacy `confirmDuplicate` field is ignored.
+Completion repeats the check inside a SQL Server transaction with update and
+range locks on the normalized-mobile index. This serializes competing
+self-registration completions; other profile writers must follow the same
+protocol for the invariant to hold. The owner reported a passing revised
+concurrency test against a disposable SQL Server catalog; the change is not
+deployed. The response includes a five-minute challenge, WebAuthn creation
+options, and an encrypted continuation that binds the submitted details to the
+ceremony. Keep the continuation in memory, send it only to this API over HTTPS,
+and do not log it or request bodies. The
 challenge table stores a hash of the continuation, not the pending profile or
 options. After completion, it also records the account and credential hash
 needed to recognize the original credential on a retry.
@@ -485,10 +515,12 @@ against SQL Server.
 ### Targeted registration tests in an existing empty disposable catalog
 
 For a provider that cannot create databases through `master`, the
-`SqlServerMigrationAllowsIdenticalUnverifiedProfiles` and
-`SqlServerSelfRegistrationCreatesGrantlessAccountsAndSupportsRetry`, and
-`SqlServerConcurrentCompletionAndFailedSaveRemainAtomic` tests support an
-opt-in existing-catalog mode. Run only one per empty catalog.
+`SqlServerMigrationAllowsIdenticalUnverifiedProfiles`,
+`SqlServerSelfRegistrationCreatesGrantlessAccountsAndSupportsRetry`,
+`SqlServerConcurrentCompletionAndFailedSaveRemainAtomic`,
+`SqlServerSelfRegisteredPasskeyCanSignInToStudioOnlyAfterAuthoringGrant`, and
+`SqlServerSelfRegisteredAuthorCanRecoverWithOperatorInvitation`
+tests support an opt-in existing-catalog mode. Run only one per empty catalog.
 Use only a catalog dedicated to the selected test, never
 an application, shared, or production database. The operator must confirm
 that it is empty and that no other process uses it during the test. The login
@@ -511,16 +543,37 @@ For completion and retry validation, select
 instead. This uses software-generated WebAuthn attestations through the
 in-process registration endpoints, enables self-registration only in that test
 host, and checks invalid-origin rejection, account/profile/passkey persistence,
-same-response retry without duplicate records, intentional duplicate profiles,
+same-response retry without duplicate records, rejection of matching profiles,
 and absence of authoring grants or sessions. It does not test native iOS,
 hosted API configuration, concurrent completions, or transaction rollback.
-The owner reported that this SQL-backed completion test passed on 2026-12-10.
+The owner reported that the earlier version of this SQL-backed completion test
+passed on 2026-12-10 and the revised version passed on 2026-12-22.
 
 The separate `SqlServerConcurrentCompletionAndFailedSaveRemainAtomic` test
-coordinates two completion requests at the save boundary and injects a SQL
-error into an account-audit insert to check rollback and retry. The owner
-reported that this test passed against the disposable catalog on 2026-12-11.
+coordinates two matching completion requests while the first holds its lock,
+and injects a SQL error into an account-audit insert to check rollback and
+retry. The prior version of this test passed against the disposable catalog on
+2026-12-11; the owner reported that the revised test passed on 2026-12-22.
 It uses test-only interceptors and does not change application configuration.
+One coordinated race and one injected failure do not exhaustively validate
+concurrency or failure handling.
+
+The separate `SqlServerSelfRegisteredPasskeyCanSignInToStudioOnlyAfterAuthoringGrant`
+test uses simulated passkeys and real session authentication to check
+registration, grant-dependent sign-in, grant auditing, and session access after
+revocation. It also checks adding a second passkey, rejecting removal of the
+last passkey, revoking the original credential, and signing in with the second
+credential under the same account and grant. It uses two configured test
+origins and does not validate physical devices or the hosted environment. The
+owner reported that this SQL-backed test passed against the disposable catalog
+on 2026-12-22.
+
+`SqlServerSelfRegisteredAuthorCanRecoverWithOperatorInvitation` checks the
+recovery mechanism for an enabled, granted self-registered account, including
+revocation, replacement enrollment, invitation replay, and retained account
+and grant. It cannot verify the operator's real-world identity checks or record
+handling. The owner reported that this SQL-backed test passed against the
+disposable catalog on 2026-12-22.
 
 The test verifies the catalog name and metadata visibility, obtains a
 catalog-scoped application lock against concurrent runs of this workflow, and
@@ -533,7 +586,8 @@ catalog is not empty, so a repeat requires a separately prepared empty
 disposable catalog. Other SQL integration tests reject this mode; do not run
 the full suite with it enabled. The owner reported a successful run of the
 migration/profile test in this mode on 2026-12-09, the completion/retry test
-on 2026-12-10, and the concurrency/rollback test on 2026-12-11.
+on 2026-12-10 and 2026-12-22, and the concurrency/rollback test on 2026-12-11
+and 2026-12-22.
 
 ## OpenAPI contract verification
 

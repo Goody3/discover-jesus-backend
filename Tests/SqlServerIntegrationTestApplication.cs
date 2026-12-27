@@ -40,6 +40,7 @@ internal sealed class SqlServerIntegrationTestApplication : IAsyncDisposable
 
     public static async Task<SqlServerIntegrationTestApplication> StartAsync(
         bool allowEmptyCatalog = false, bool enableSelfRegistration = false,
+        bool useRealAuthentication = false, string? additionalWebAuthnOrigin = null,
         params IInterceptor[] interceptors)
     {
         var configuredConnectionString =
@@ -50,10 +51,17 @@ internal sealed class SqlServerIntegrationTestApplication : IAsyncDisposable
             Environment.GetEnvironmentVariable("DISCOVERJESUS_TEST_SQLSERVER_MODE"),
             allowEmptyCatalog);
         var applicationFactory = new SqlServerTestWebApplicationFactory(
-            plan.ConnectionString, enableSelfRegistration, interceptors);
+            plan.ConnectionString, enableSelfRegistration, useRealAuthentication,
+            additionalWebAuthnOrigin, interceptors);
 
-        var client = applicationFactory.CreateClient();
-        ConfigureTestClient(client);
+        var client = useRealAuthentication
+            ? applicationFactory.CreateClient(new WebApplicationFactoryClientOptions
+                { BaseAddress = new Uri("https://localhost") })
+            : applicationFactory.CreateClient();
+        if (!useRealAuthentication)
+        {
+            ConfigureTestClient(client);
+        }
         var application = new SqlServerIntegrationTestApplication(applicationFactory, client);
 
         try
@@ -235,21 +243,29 @@ internal sealed class SqlServerIntegrationTestApplication : IAsyncDisposable
     }
 
     internal sealed class SqlServerTestWebApplicationFactory(
-        string connectionString, bool enableSelfRegistration = false, params IInterceptor[] interceptors)
+        string connectionString, bool enableSelfRegistration = false, bool useRealAuthentication = false,
+        string? additionalWebAuthnOrigin = null, params IInterceptor[] interceptors)
         : WebApplicationFactory<Program>
     {
         protected override IHost CreateHost(IHostBuilder builder)
         {
             builder.UseEnvironment("Testing");
             builder.ConfigureHostConfiguration(configuration =>
-                configuration.AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                var values = new Dictionary<string, string?>
                 {
                     ["ConnectionStrings:DefaultConnection"] = connectionString,
                     ["WebAuthn:RPID"] = "localhost",
                     ["WebAuthn:Origins:0"] = "http://localhost:5173",
                     ["Cors:AllowedOrigins:0"] = "http://localhost:5173",
                     ["Registration:EnableSelfRegistration"] = enableSelfRegistration.ToString()
-                }));
+                };
+                if (additionalWebAuthnOrigin is not null)
+                {
+                    values["WebAuthn:Origins:1"] = additionalWebAuthnOrigin;
+                }
+                configuration.AddInMemoryCollection(values);
+            });
             return base.CreateHost(builder);
         }
 
@@ -266,14 +282,17 @@ internal sealed class SqlServerIntegrationTestApplication : IAsyncDisposable
                         options => options.UseSqlServer(connectionString).AddInterceptors(interceptors));
                 }
 
-                services.AddAuthentication(options =>
+                if (!useRealAuthentication)
                 {
-                    options.DefaultAuthenticateScheme = TestAuthenticationHandler.SchemeName;
-                    options.DefaultChallengeScheme = TestAuthenticationHandler.SchemeName;
-                    options.DefaultForbidScheme = TestAuthenticationHandler.SchemeName;
-                }).AddScheme<AuthenticationSchemeOptions, TestAuthenticationHandler>(
-                    TestAuthenticationHandler.SchemeName,
-                    _ => { });
+                    services.AddAuthentication(options =>
+                    {
+                        options.DefaultAuthenticateScheme = TestAuthenticationHandler.SchemeName;
+                        options.DefaultChallengeScheme = TestAuthenticationHandler.SchemeName;
+                        options.DefaultForbidScheme = TestAuthenticationHandler.SchemeName;
+                    }).AddScheme<AuthenticationSchemeOptions, TestAuthenticationHandler>(
+                        TestAuthenticationHandler.SchemeName,
+                        _ => { });
+                }
             });
         }
     }

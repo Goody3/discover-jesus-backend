@@ -30,8 +30,8 @@ public static class RegistrationEndpoints
             .WithName("StartSelfRegistration")
             .WithSummary("Start passkey self-registration")
             .WithDescription(
-                "Disabled by default. Checks for a matching profile and requires explicit confirmation " +
-                "to continue unchanged. The continuation contains encrypted registration details; " +
+                "Disabled by default. Rejects a matching profile, including when a legacy client sends " +
+                "confirmDuplicate. The continuation contains encrypted registration details; " +
                 "do not log or cache it. No account is created until the passkey is verified.")
             .Produces<SelfRegistrationOptionsResponse>()
             .ProducesProblem(StatusCodes.Status400BadRequest)
@@ -46,7 +46,8 @@ public static class RegistrationEndpoints
             .WithSummary("Complete passkey self-registration")
             .WithDescription(
                 "Disabled by default. Verifies and consumes the pending challenge, then creates a standard " +
-                "account with unverified contact details and no authoring grants. While the challenge is " +
+                "account with unverified contact details and no authoring grants. A matching profile is " +
+                "rejected at completion. While the challenge is " +
                 "valid, retrying the same verified credential returns the existing account; no session is issued.")
             .Produces<SelfRegistrationResponse>()
             .ProducesProblem(StatusCodes.Status400BadRequest)
@@ -74,7 +75,6 @@ public static class RegistrationEndpoints
         {
             return Results.Ok(await registration.StartAsync(
                 new RegistrationDetails(request.Name, request.Email, request.Mobile),
-                request.ConfirmDuplicate,
                 cancellationToken));
         }
         catch (PasskeyRequestException error)

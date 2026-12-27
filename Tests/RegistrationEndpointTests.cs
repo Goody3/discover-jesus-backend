@@ -235,32 +235,48 @@ public sealed class RegistrationEndpointTests
     {
         var barrier = new RegistrationSaveBarrier();
         var failure = new RegistrationSaveFailure();
+        var lockProbe = new RegistrationLockProbe();
         await using var application = await SqlServerIntegrationTestApplication.StartAsync(
-            true, true, barrier, failure);
+            true, true, interceptors: [barrier, failure, lockProbe]);
         var client = application.Client;
         client.DefaultRequestHeaders.Remove("X-Test-Auth");
         client.DefaultRequestHeaders.Remove("X-CSRF-Token");
 
-        var pending = await StartRegistration(client, false);
-        var request = CreateRegistrationRequest(pending);
+        var firstPending = await StartRegistration(client, false);
+        var secondPending = await StartRegistration(client, false);
+        var firstRequest = CreateRegistrationRequest(firstPending);
+        var secondRequest = CreateRegistrationRequest(secondPending);
         barrier.Enabled = true;
-        var completions = await Task.WhenAll(
-            client.PostAsJsonAsync("/api/registration/passkey", request),
-            client.PostAsJsonAsync("/api/registration/passkey", request));
+        var firstCompletion = client.PostAsJsonAsync("/api/registration/passkey", firstRequest);
+        await barrier.FirstArrival.WaitAsync(TimeSpan.FromSeconds(10));
+        var secondCompletion = client.PostAsJsonAsync("/api/registration/passkey", secondRequest);
+        try
+        {
+            await lockProbe.SecondQuery.WaitAsync(TimeSpan.FromSeconds(10));
+            await Task.Delay(500);
+            Assert.False(secondCompletion.IsCompleted);
+            Assert.Equal(1, barrier.Arrivals);
+        }
+        finally
+        {
+            barrier.Release();
+        }
+        var completions = await Task.WhenAll(firstCompletion, secondCompletion);
         using var first = completions[0];
         using var second = completions[1];
-        Assert.Equal(2, barrier.Arrivals);
+        Assert.Equal(1, barrier.Arrivals);
         Assert.Single(completions, response => response.StatusCode == HttpStatusCode.OK);
-        Assert.Single(completions, response => response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Conflict);
+        Assert.Single(completions, response => response.StatusCode == HttpStatusCode.Conflict);
         var winner = completions.Single(response => response.StatusCode == HttpStatusCode.OK);
         var accountId = (await winner.Content.ReadFromJsonAsync<SelfRegistrationResponse>())!.AccountId;
         barrier.Enabled = false;
 
-        using var retry = await client.PostAsJsonAsync("/api/registration/passkey", request);
+        using var retry = await client.PostAsJsonAsync("/api/registration/passkey",
+            winner == first ? firstRequest : secondRequest);
         Assert.Equal(HttpStatusCode.OK, retry.StatusCode);
         Assert.Equal(accountId, (await retry.Content.ReadFromJsonAsync<SelfRegistrationResponse>())!.AccountId);
 
-        var failedPending = await StartRegistration(client, true);
+        var failedPending = await StartRegistration(client, false, Details with { Name = "Another Name" });
         var failedChallengeId = Guid.Parse(failedPending["challengeId"]!.ToString());
         var failedRequest = CreateRegistrationRequest(failedPending);
         failure.Enabled = true;
@@ -299,22 +315,21 @@ public sealed class RegistrationEndpointTests
     }
 
     [Fact]
-    public async Task RegistrationSaveBarrierWaitsForBothWriters()
+    public async Task RegistrationSaveBarrierHoldsAndReleasesWriter()
     {
         var barrier = new RegistrationSaveBarrier { Enabled = true };
         var options = new DbContextOptionsBuilder<DiscoverJesusDbContext>()
             .UseInMemoryDatabase(Guid.NewGuid().ToString()).AddInterceptors(barrier).Options;
         await using var first = new DiscoverJesusDbContext(options);
-        await using var second = new DiscoverJesusDbContext(options);
         first.RegisteredAccountProfiles.Add(new RegisteredAccountProfile
             { AccountId = Guid.NewGuid(), Name = "One", Email = "one@example.com", Mobile = "111" });
-        second.RegisteredAccountProfiles.Add(new RegisteredAccountProfile
-            { AccountId = Guid.NewGuid(), Name = "Two", Email = "two@example.com", Mobile = "222" });
 
         var firstSave = first.SaveChangesAsync();
+        await barrier.FirstArrival.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.False(firstSave.IsCompleted);
-        await Task.WhenAll(firstSave, second.SaveChangesAsync()).WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.Equal(2, barrier.Arrivals);
+        barrier.Release();
+        await firstSave.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(1, barrier.Arrivals);
     }
 
     [Fact]
@@ -356,11 +371,9 @@ public sealed class RegistrationEndpointTests
         using var duplicate = await client.PostAsJsonAsync("/api/registration/passkey/options",
             new StartSelfRegistrationRequest(Details.Name, Details.Email, Details.Mobile, false));
         Assert.Equal(HttpStatusCode.Conflict, duplicate.StatusCode);
-        var second = await StartRegistration(client, true);
-        using var secondCompleted = await CompleteRegistration(client, second);
-        Assert.Equal(HttpStatusCode.OK, secondCompleted.StatusCode);
-        var secondAccountId = (await secondCompleted.Content.ReadFromJsonAsync<SelfRegistrationResponse>())!.AccountId;
-        Assert.NotEqual(accountId, secondAccountId);
+        using var legacyConfirmation = await client.PostAsJsonAsync("/api/registration/passkey/options",
+            new StartSelfRegistrationRequest(Details.Name, Details.Email, Details.Mobile, true));
+        Assert.Equal(HttpStatusCode.Conflict, legacyConfirmation.StatusCode);
 
         using var substituted = await CompleteRegistration(client, pending);
         Assert.Equal(HttpStatusCode.Unauthorized, substituted.StatusCode);
@@ -369,12 +382,12 @@ public sealed class RegistrationEndpointTests
 
         await using var verification = createScope();
         var storedDb = verification.ServiceProvider.GetRequiredService<DiscoverJesusDbContext>();
-        Assert.Equal(existingAccounts + 2, await storedDb.AuthorAccounts.CountAsync());
+        Assert.Equal(existingAccounts + 1, await storedDb.AuthorAccounts.CountAsync());
         var profiles = await storedDb.RegisteredAccountProfiles.ToListAsync();
-        Assert.Equal(2, profiles.Count);
+        Assert.Single(profiles);
         Assert.All(profiles, profile =>
         {
-            Assert.Contains(profile.AccountId, new[] { accountId, secondAccountId });
+            Assert.Equal(accountId, profile.AccountId);
             Assert.Equal(Details.Name, profile.Name);
             Assert.Equal(Details.Email, profile.Email);
             Assert.Equal(Details.Mobile, profile.Mobile);
@@ -382,30 +395,27 @@ public sealed class RegistrationEndpointTests
             Assert.Null(profile.MobileVerifiedAt);
         });
         var passkeys = await storedDb.AuthorPasskeys.ToListAsync();
-        Assert.Equal(2, passkeys.Count);
+        Assert.Single(passkeys);
         Assert.Contains(passkeys, passkey => passkey.AccountId == accountId);
-        Assert.Contains(passkeys, passkey => passkey.AccountId == secondAccountId);
-        Assert.False(await storedDb.AuthorGrants.AnyAsync(
-            grant => grant.AccountId == accountId || grant.AccountId == secondAccountId));
+        Assert.False(await storedDb.AuthorGrants.AnyAsync(grant => grant.AccountId == accountId));
         Assert.Empty(await storedDb.AuthorWebSessions.ToListAsync());
-        Assert.Equal(2, await storedDb.AuthorAccountAudits.CountAsync(
-            audit => audit.AccountId == accountId || audit.AccountId == secondAccountId));
-        Assert.Equal(2, await storedDb.AuthorWebAuthnChallenges.CountAsync(
-            challenge => challenge.ConsumedAt != null
-                && (challenge.AccountId == accountId || challenge.AccountId == secondAccountId)));
+        Assert.Equal(1, await storedDb.AuthorAccountAudits.CountAsync(audit => audit.AccountId == accountId));
+        Assert.Equal(1, await storedDb.AuthorWebAuthnChallenges.CountAsync(
+            challenge => challenge.ConsumedAt != null && challenge.AccountId == accountId));
     }
 
     [Fact]
-    public async Task SelfRegistrationCreatesSeparateGrantlessAccountsAndRequiresDuplicateConfirmation()
+    public async Task SelfRegistrationRejectsDuplicateArisingAfterOptions()
     {
         await using var factory = new RegistrationTestApplication(true, true);
         using var client = factory.CreateClient();
         var first = await StartRegistration(client, false);
+        var second = await StartRegistration(client, false);
 
         await using (var scope = factory.Services.CreateAsyncScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<DiscoverJesusDbContext>();
-            var stored = await db.AuthorWebAuthnChallenges.SingleAsync();
+            var stored = (await db.AuthorWebAuthnChallenges.ToListAsync())[0];
             Assert.DoesNotContain(Details.Name, stored.OptionsJson);
             Assert.DoesNotContain(Details.Email, stored.OptionsJson);
             Assert.DoesNotContain(Details.Mobile, stored.OptionsJson);
@@ -415,26 +425,21 @@ public sealed class RegistrationEndpointTests
         using var completed = await CompleteRegistration(client, first);
         Assert.Equal(HttpStatusCode.OK, completed.StatusCode);
         Assert.Equal("no-store", completed.Headers.CacheControl?.ToString());
-        var firstAccount = (await completed.Content.ReadFromJsonAsync<SelfRegistrationResponse>())!.AccountId;
-
         using var duplicate = await client.PostAsJsonAsync("/api/registration/passkey/options",
-            new StartSelfRegistrationRequest(Details.Name, Details.Email, Details.Mobile, false));
+            new StartSelfRegistrationRequest($" {Details.Name.ToUpperInvariant()} ", $" {Details.Email.ToUpperInvariant()} ",
+                Details.Mobile.Replace(" ", "").Replace("-", ""), true));
         Assert.Equal(HttpStatusCode.Conflict, duplicate.StatusCode);
-        var second = await StartRegistration(client, true);
-        Assert.NotEqual(first["options"]!["user"]!["id"]!.ToString(), second["options"]!["user"]!["id"]!.ToString());
         using var secondCompleted = await CompleteRegistration(client, second);
-        Assert.Equal(HttpStatusCode.OK, secondCompleted.StatusCode);
-        var secondAccount = (await secondCompleted.Content.ReadFromJsonAsync<SelfRegistrationResponse>())!.AccountId;
-        Assert.NotEqual(firstAccount, secondAccount);
+        Assert.Equal(HttpStatusCode.Conflict, secondCompleted.StatusCode);
 
         await using var verification = factory.Services.CreateAsyncScope();
         var storedDb = verification.ServiceProvider.GetRequiredService<DiscoverJesusDbContext>();
-        Assert.Equal(2, await storedDb.AuthorAccounts.CountAsync());
-        Assert.Equal(2, await storedDb.AuthorPasskeys.CountAsync());
+        Assert.Equal(1, await storedDb.AuthorAccounts.CountAsync());
+        Assert.Equal(1, await storedDb.AuthorPasskeys.CountAsync());
         Assert.Empty(await storedDb.AuthorGrants.ToListAsync());
         Assert.Empty(await storedDb.AuthorWebSessions.ToListAsync());
         var profiles = await storedDb.RegisteredAccountProfiles.ToListAsync();
-        Assert.Equal(2, profiles.Count);
+        Assert.Single(profiles);
         Assert.All(profiles, profile =>
         {
             Assert.Equal(Details.Name, profile.Name);
@@ -443,7 +448,29 @@ public sealed class RegistrationEndpointTests
             Assert.Null(profile.EmailVerifiedAt);
             Assert.Null(profile.MobileVerifiedAt);
         });
-        Assert.Equal(2, await storedDb.AuthorWebAuthnChallenges.CountAsync(item => item.ConsumedAt != null));
+        Assert.Equal(1, await storedDb.AuthorWebAuthnChallenges.CountAsync(item => item.ConsumedAt != null));
+    }
+
+    [Theory]
+    [InlineData("Other Name", null, null)]
+    [InlineData(null, "other@example.com", null)]
+    [InlineData(null, null, "5551234567")]
+    public async Task SelfRegistrationAllowsEachPartialMatch(string? name, string? email, string? mobile)
+    {
+        await using var factory = new RegistrationTestApplication(true, true);
+        using var client = factory.CreateClient();
+        var first = await StartRegistration(client, false);
+        using var completed = await CompleteRegistration(client, first);
+        Assert.Equal(HttpStatusCode.OK, completed.StatusCode);
+        var changed = Details with
+        {
+            Name = name ?? Details.Name,
+            Email = email ?? Details.Email,
+            Mobile = mobile ?? Details.Mobile
+        };
+        var second = await StartRegistration(client, false, changed);
+        using var secondCompleted = await CompleteRegistration(client, second);
+        Assert.Equal(HttpStatusCode.OK, secondCompleted.StatusCode);
     }
 
     [Fact]
@@ -478,7 +505,7 @@ public sealed class RegistrationEndpointTests
         Assert.Equal(HttpStatusCode.OK, completed.StatusCode);
         using var replay = await CompleteRegistration(client, pending, credentialId: credentialId);
         Assert.Equal(HttpStatusCode.Unauthorized, replay.StatusCode);
-        var another = await StartRegistration(client, true);
+        var another = await StartRegistration(client, false, Details with { Name = "Another Name" });
         using var duplicateCredential = await CompleteRegistration(client, another, credentialId: credentialId);
         Assert.Equal(HttpStatusCode.Unauthorized, duplicateCredential.StatusCode);
 
@@ -621,10 +648,263 @@ public sealed class RegistrationEndpointTests
             || options["authenticatorSelection"]!["authenticatorAttachment"]!.GetValue<string>() == "platform");
     }
 
-    private static async Task<JsonNode> StartRegistration(HttpClient client, bool confirm)
+    [Fact]
+    public async Task SelfRegisteredPasskeyCanSignInToStudioOnlyAfterAuthoringGrant()
     {
+        await using var factory = new RegistrationTestApplication(
+            true, true, additionalWebAuthnOrigin: "http://localhost:5174");
+        using var client = factory.CreateClient(new WebApplicationFactoryClientOptions
+        {
+            BaseAddress = new Uri("https://localhost")
+        });
+        await AssertSelfRegisteredPasskeyCanSignInToStudio(
+            client, () => factory.Services.CreateAsyncScope());
+    }
+
+    [Fact]
+    public async Task SqlServerSelfRegisteredPasskeyCanSignInToStudioOnlyAfterAuthoringGrant()
+    {
+        await using var application = await SqlServerIntegrationTestApplication.StartAsync(
+            allowEmptyCatalog: true, enableSelfRegistration: true, useRealAuthentication: true,
+            additionalWebAuthnOrigin: "http://localhost:5174");
+        await AssertSelfRegisteredPasskeyCanSignInToStudio(application.Client, application.CreateScope);
+    }
+
+    [Fact]
+    public async Task SelfRegisteredAuthorCanRecoverWithOperatorInvitation()
+    {
+        await using var factory = new RegistrationTestApplication(true, true);
+        using var client = factory.CreateClient(new WebApplicationFactoryClientOptions
+        {
+            BaseAddress = new Uri("https://localhost")
+        });
+        await AssertSelfRegisteredAuthorCanRecover(client, () => factory.Services.CreateAsyncScope());
+    }
+
+    [Fact]
+    public async Task SqlServerSelfRegisteredAuthorCanRecoverWithOperatorInvitation()
+    {
+        await using var application = await SqlServerIntegrationTestApplication.StartAsync(
+            allowEmptyCatalog: true, enableSelfRegistration: true, useRealAuthentication: true);
+        await AssertSelfRegisteredAuthorCanRecover(application.Client, application.CreateScope);
+    }
+
+    private static async Task AssertSelfRegisteredAuthorCanRecover(
+        HttpClient client, Func<AsyncServiceScope> createScope)
+    {
+        var pending = await StartRegistration(client, false);
+        using var completed = await CompleteRegistration(client, pending);
+        Assert.Equal(HttpStatusCode.OK, completed.StatusCode);
+        var accountId = (await completed.Content.ReadFromJsonAsync<SelfRegistrationResponse>())!.AccountId;
+
+        string invitation;
+        await using (var scope = createScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<DiscoverJesusDbContext>();
+            var accountService = new AuthorAccountService(db, TimeProvider.System);
+            Assert.True(await accountService.SetGrantAsync(
+                accountId, AuthorRole.DraftEditor, true, "test-operator", CancellationToken.None));
+            var passkeyService = scope.ServiceProvider.GetRequiredService<PasskeyAuthenticationService>();
+            await Assert.ThrowsAsync<InvalidOperationException>(
+                () => passkeyService.IssueInvitationAsync(accountId, "test-operator", CancellationToken.None));
+            var original = await db.AuthorPasskeys.SingleAsync(passkey => passkey.AccountId == accountId);
+            Assert.True(await passkeyService.RevokePasskeyForOperatorAsync(
+                accountId, original.Id, "test-operator", CancellationToken.None));
+            invitation = await passkeyService.IssueInvitationAsync(accountId, "test-operator", CancellationToken.None);
+            Assert.True(await db.AuthorAccountAudits.AnyAsync(audit =>
+                audit.AccountId == accountId && audit.Action == AuthorAccountAction.CredentialRevoked
+                && audit.Actor == "test-operator"));
+            Assert.True(await db.AuthorAccountAudits.AnyAsync(audit =>
+                audit.AccountId == accountId && audit.Action == AuthorAccountAction.InvitationIssued
+                && audit.Actor == "test-operator"));
+        }
+
+        using var optionsResponse = await client.PostAsJsonAsync(
+            "/api/auth/invitations/registration-options", new InvitationRegistrationOptionsRequest(invitation));
+        Assert.Equal(HttpStatusCode.OK, optionsResponse.StatusCode);
+        var recoveryOptions = JsonNode.Parse(await optionsResponse.Content.ReadAsStringAsync())!;
+        var recoveryRequest = JsonSerializer.SerializeToNode(
+            CreateRegistrationRequest(recoveryOptions, continuation: "unused"))!;
+        recoveryRequest.AsObject().Remove("continuation");
+        recoveryRequest["invitationToken"] = invitation;
+        recoveryRequest["name"] = "Recovered test passkey";
+        using var recovered = await client.PostAsJsonAsync("/api/auth/invitations/registration", recoveryRequest);
+        Assert.Equal(HttpStatusCode.OK, recovered.StatusCode);
+        var session = (await recovered.Content.ReadFromJsonAsync<AuthorSessionResponse>())!;
+        Assert.Equal(accountId, session.AccountId);
+        Assert.Contains("DraftEditor", session.Roles);
+
+        using var replayed = await client.PostAsJsonAsync("/api/auth/invitations/registration", recoveryRequest);
+        Assert.Equal(HttpStatusCode.Unauthorized, replayed.StatusCode);
+        await using var verification = createScope();
+        var stored = verification.ServiceProvider.GetRequiredService<DiscoverJesusDbContext>();
+        var passkeys = await stored.AuthorPasskeys.Where(passkey => passkey.AccountId == accountId).ToListAsync();
+        Assert.Equal(2, passkeys.Count);
+        Assert.Single(passkeys, passkey => passkey.RevokedAt is null);
+        Assert.Single(passkeys, passkey => passkey.RevokedAt is not null);
+        Assert.True(await stored.AuthorGrants.AnyAsync(
+            grant => grant.AccountId == accountId && grant.Role == AuthorRole.DraftEditor));
+    }
+
+    private static async Task AssertSelfRegisteredPasskeyCanSignInToStudio(
+        HttpClient client, Func<AsyncServiceScope> createScope)
+    {
+        var pending = await StartRegistration(client, false);
+        var credentialId = RandomNumberGenerator.GetBytes(32);
+        ECParameters privateKey = default;
+        var registration = CreateRegistrationRequest(
+            pending, origin: "http://localhost:5174", credentialId: credentialId,
+            captureKey: parameters => privateKey = parameters);
+        using var completed = await client.PostAsJsonAsync("/api/registration/passkey", registration);
+        Assert.Equal(HttpStatusCode.OK, completed.StatusCode);
+        var accountId = (await completed.Content.ReadFromJsonAsync<SelfRegistrationResponse>())!.AccountId;
+
+        using var optionsResponse = await client.PostAsync("/api/auth/sign-in/options", null);
+        Assert.Equal(HttpStatusCode.OK, optionsResponse.StatusCode);
+        var options = JsonNode.Parse(await optionsResponse.Content.ReadAsStringAsync())!;
+        using var key = ECDsa.Create(privateKey);
+        object Assertion(Guid userAccountId, byte[] assertionCredentialId, ECDsa signingKey)
+        {
+            var clientData = JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                type = "webauthn.get",
+                challenge = options["options"]!["challenge"]!.ToString(),
+                origin = "http://localhost:5173",
+                crossOrigin = false
+            });
+            var authData = new List<byte>(SHA256.HashData(Encoding.UTF8.GetBytes("localhost")))
+                { 0x05, 0, 0, 0, 1 };
+            var signed = authData.Concat(SHA256.HashData(clientData)).ToArray();
+            var signature = signingKey.SignData(signed, HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence);
+            return new
+            {
+                challengeId = options["challengeId"]!.ToString(),
+                credential = new
+                {
+                    id = Base64Url(assertionCredentialId),
+                    rawId = Base64Url(assertionCredentialId),
+                    type = "public-key",
+                    response = new
+                    {
+                        authenticatorData = Base64Url(authData.ToArray()),
+                        clientDataJSON = Base64Url(clientData),
+                        signature = Base64Url(signature),
+                        userHandle = Base64Url(Encoding.UTF8.GetBytes(userAccountId.ToString("N")))
+                    },
+                    clientExtensionResults = new { }
+                }
+            };
+        }
+
+        using var noGrant = await client.PostAsJsonAsync("/api/auth/sign-in", Assertion(accountId, credentialId, key));
+        Assert.Equal(HttpStatusCode.Forbidden, noGrant.StatusCode);
+        Assert.False(noGrant.Headers.Contains("Set-Cookie"));
+
+        await using (var scope = createScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<DiscoverJesusDbContext>();
+            var service = new AuthorAccountService(db, TimeProvider.System);
+            Assert.True(await service.SetGrantAsync(
+                accountId, AuthorRole.DraftEditor, true, "test-operator", CancellationToken.None));
+            Assert.True(await db.AuthorAccountAudits.AnyAsync(audit =>
+                audit.AccountId == accountId && audit.Action == AuthorAccountAction.Granted
+                && audit.Role == AuthorRole.DraftEditor && audit.Actor == "test-operator"));
+        }
+
+        using var wrongAccount = await client.PostAsJsonAsync("/api/auth/sign-in", Assertion(Guid.NewGuid(), credentialId, key));
+        Assert.Equal(HttpStatusCode.Unauthorized, wrongAccount.StatusCode);
+        Assert.False(wrongAccount.Headers.Contains("Set-Cookie"));
+        using var signedIn = await client.PostAsJsonAsync("/api/auth/sign-in", Assertion(accountId, credentialId, key));
+        Assert.Equal(HttpStatusCode.OK, signedIn.StatusCode);
+        var session = (await signedIn.Content.ReadFromJsonAsync<AuthorSessionResponse>())!;
+        Assert.Equal(accountId, session.AccountId);
+        Assert.Contains("DraftEditor", session.Roles);
+        Assert.True(signedIn.Headers.Contains("Set-Cookie"));
+        using var currentSession = await client.GetAsync("/api/auth/session");
+        Assert.Equal(HttpStatusCode.OK, currentSession.StatusCode);
+        var refreshedSession = (await currentSession.Content.ReadFromJsonAsync<AuthorSessionResponse>())!;
+        Assert.Equal(accountId, refreshedSession.AccountId);
+
+        using var additionalOptions = new HttpRequestMessage(HttpMethod.Post, "/api/auth/passkeys/registration-options");
+        additionalOptions.Headers.Add("X-CSRF-Token", refreshedSession.CsrfToken);
+        using var allowedOptions = await client.SendAsync(additionalOptions);
+        Assert.Equal(HttpStatusCode.OK, allowedOptions.StatusCode);
+
+        var originalPasskeys = await client.GetFromJsonAsync<List<AuthorPasskeyResponse>>("/api/auth/passkeys");
+        var originalPasskey = Assert.Single(originalPasskeys!);
+        using var removeLast = new HttpRequestMessage(HttpMethod.Delete, $"/api/auth/passkeys/{originalPasskey.Id}");
+        removeLast.Headers.Add("X-CSRF-Token", refreshedSession.CsrfToken);
+        using var lastRemoval = await client.SendAsync(removeLast);
+        Assert.Equal(HttpStatusCode.Conflict, lastRemoval.StatusCode);
+
+        var additionalPending = JsonNode.Parse(await allowedOptions.Content.ReadAsStringAsync())!;
+        var additionalCredentialId = RandomNumberGenerator.GetBytes(32);
+        ECParameters additionalPrivateKey = default;
+        var additionalRequest = JsonSerializer.SerializeToNode(CreateRegistrationRequest(
+            additionalPending, continuation: "unused", credentialId: additionalCredentialId,
+            captureKey: parameters => additionalPrivateKey = parameters))!;
+        additionalRequest.AsObject().Remove("continuation");
+        additionalRequest["name"] = "Additional test passkey";
+        using var addPasskey = new HttpRequestMessage(HttpMethod.Post, "/api/auth/passkeys")
+        {
+            Content = JsonContent.Create(additionalRequest)
+        };
+        addPasskey.Headers.Add("X-CSRF-Token", refreshedSession.CsrfToken);
+        using var addedPasskey = await client.SendAsync(addPasskey);
+        Assert.Equal(HttpStatusCode.NoContent, addedPasskey.StatusCode);
+
+        var passkeys = await client.GetFromJsonAsync<List<AuthorPasskeyResponse>>("/api/auth/passkeys");
+        Assert.Equal(2, passkeys!.Count);
+        var additionalPasskey = Assert.Single(passkeys, passkey => passkey.Name == "Additional test passkey");
+        Assert.NotEqual(originalPasskey.Id, additionalPasskey.Id);
+        using var removeOriginal = new HttpRequestMessage(HttpMethod.Delete, $"/api/auth/passkeys/{originalPasskey.Id}");
+        removeOriginal.Headers.Add("X-CSRF-Token", refreshedSession.CsrfToken);
+        using var removedOriginal = await client.SendAsync(removeOriginal);
+        Assert.Equal(HttpStatusCode.NoContent, removedOriginal.StatusCode);
+        using var removedCredentialSession = await client.GetAsync("/api/auth/session");
+        Assert.Equal(HttpStatusCode.Unauthorized, removedCredentialSession.StatusCode);
+
+        using var newOptionsResponse = await client.PostAsync("/api/auth/sign-in/options", null);
+        Assert.Equal(HttpStatusCode.OK, newOptionsResponse.StatusCode);
+        options = JsonNode.Parse(await newOptionsResponse.Content.ReadAsStringAsync())!;
+        using var rejectedOriginal = await client.PostAsJsonAsync(
+            "/api/auth/sign-in", Assertion(accountId, credentialId, key));
+        Assert.Equal(HttpStatusCode.Unauthorized, rejectedOriginal.StatusCode);
+        using var additionalKey = ECDsa.Create(additionalPrivateKey);
+        using var signedInWithAdditional = await client.PostAsJsonAsync(
+            "/api/auth/sign-in", Assertion(accountId, additionalCredentialId, additionalKey));
+        Assert.Equal(HttpStatusCode.OK, signedInWithAdditional.StatusCode);
+        refreshedSession = (await signedInWithAdditional.Content.ReadFromJsonAsync<AuthorSessionResponse>())!;
+        Assert.Equal(accountId, refreshedSession.AccountId);
+        Assert.Contains("DraftEditor", refreshedSession.Roles);
+        var remainingPasskeys = await client.GetFromJsonAsync<List<AuthorPasskeyResponse>>("/api/auth/passkeys");
+        Assert.Equal(additionalPasskey.Id, Assert.Single(remainingPasskeys!).Id);
+
+        using var publish = new HttpRequestMessage(HttpMethod.Post, $"/api/content/pages/{Guid.NewGuid()}/publish?locale=en");
+        publish.Headers.Add("X-CSRF-Token", refreshedSession.CsrfToken);
+        using var forbiddenPublish = await client.SendAsync(publish);
+        Assert.Equal(HttpStatusCode.Forbidden, forbiddenPublish.StatusCode);
+
+        await using (var scope = createScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<DiscoverJesusDbContext>();
+            var service = new AuthorAccountService(db, TimeProvider.System);
+            Assert.True(await service.SetGrantAsync(
+                accountId, AuthorRole.DraftEditor, false, "test-operator", CancellationToken.None));
+            Assert.True(await db.AuthorAccountAudits.AnyAsync(audit =>
+                audit.AccountId == accountId && audit.Action == AuthorAccountAction.Revoked
+                && audit.Role == AuthorRole.DraftEditor && audit.Actor == "test-operator"));
+        }
+        using var revokedSession = await client.GetAsync("/api/auth/session");
+        Assert.Equal(HttpStatusCode.Unauthorized, revokedSession.StatusCode);
+    }
+
+    private static async Task<JsonNode> StartRegistration(
+        HttpClient client, bool confirm, DuplicateRegistrationCheckRequest? details = null)
+    {
+        details ??= Details;
         using var response = await client.PostAsJsonAsync("/api/registration/passkey/options",
-            new StartSelfRegistrationRequest(Details.Name, Details.Email, Details.Mobile, confirm));
+            new StartSelfRegistrationRequest(details.Name, details.Email, details.Mobile, confirm));
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.Equal("no-store", response.Headers.CacheControl?.ToString());
         var result = JsonNode.Parse(await response.Content.ReadAsStringAsync())!;
@@ -643,10 +923,11 @@ public sealed class RegistrationEndpointTests
     private static object CreateRegistrationRequest(
         JsonNode pending, string? continuation = null, string origin = "http://localhost:5173",
         bool alterChallenge = false, bool userVerified = true, byte[]? credentialId = null,
-        Action<byte[]>? capturePublicKey = null)
+        Action<byte[]>? capturePublicKey = null, Action<ECParameters>? captureKey = null)
     {
         credentialId ??= RandomNumberGenerator.GetBytes(32);
         using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        captureKey?.Invoke(key.ExportParameters(true));
         var publicKey = key.ExportParameters(false);
         var cose = new CborWriter();
         cose.WriteStartMap(5);
@@ -705,9 +986,12 @@ public sealed class RegistrationEndpointTests
     private sealed class RegistrationSaveBarrier : SaveChangesInterceptor
     {
         private readonly TaskCompletionSource release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource firstArrival = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private int arrivals;
         public bool Enabled { get; set; }
         public int Arrivals => Volatile.Read(ref arrivals);
+        public Task FirstArrival => firstArrival.Task;
+        public void Release() => release.TrySetResult();
 
         public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(
             DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
@@ -715,10 +999,8 @@ public sealed class RegistrationEndpointTests
             if (Enabled && eventData.Context!.ChangeTracker.Entries<RegisteredAccountProfile>()
                 .Any(entry => entry.State == EntityState.Added))
             {
-                if (Interlocked.Increment(ref arrivals) == 2)
-                {
-                    release.TrySetResult();
-                }
+                Interlocked.Increment(ref arrivals);
+                firstArrival.TrySetResult();
                 await release.Task.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken);
             }
             return result;
@@ -740,6 +1022,26 @@ public sealed class RegistrationEndpointTests
                 Injected = true;
                 HadTransaction = command.Transaction is not null;
                 command.CommandText += "\n;THROW 51090, 'Injected registration save failure.', 1;";
+            }
+
+            return ValueTask.FromResult(result);
+        }
+    }
+
+    private sealed class RegistrationLockProbe : DbCommandInterceptor
+    {
+        private readonly TaskCompletionSource secondQuery = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int queries;
+        public Task SecondQuery => secondQuery.Task;
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default)
+        {
+            if (command.CommandText.Contains("UPDLOCK, HOLDLOCK", StringComparison.Ordinal)
+                && Interlocked.Increment(ref queries) == 2)
+            {
+                secondQuery.TrySetResult();
             }
             return ValueTask.FromResult(result);
         }

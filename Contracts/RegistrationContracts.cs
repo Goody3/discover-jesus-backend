@@ -8,7 +8,7 @@ public sealed record DuplicateRegistrationCheckRequest(string Name, string Email
 /// <summary>Indicates whether all provided details match an existing account.</summary>
 public sealed record DuplicateRegistrationCheckResponse(bool IsDuplicate);
 
-/// <summary>Details and confirmation for starting self-registration.</summary>
+/// <summary>Details for starting self-registration. ConfirmDuplicate is retained for compatibility and ignored.</summary>
 public sealed record StartSelfRegistrationRequest(string Name, string Email, string Mobile, bool ConfirmDuplicate);
 
 /// <summary>Passkey creation options and an opaque continuation for this registration.</summary>

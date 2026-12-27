@@ -15,7 +15,7 @@ namespace DiscoverJesus.Api.Services;
 public interface ISelfRegistrationService
 {
     Task<SelfRegistrationOptionsResponse> StartAsync(
-        RegistrationDetails details, bool confirmDuplicate, CancellationToken cancellationToken);
+        RegistrationDetails details, CancellationToken cancellationToken);
     Task<SelfRegistrationResponse> CompleteAsync(
         Guid challengeId, string continuation, AuthenticatorAttestationRawResponse credential,
         CancellationToken cancellationToken);
@@ -32,7 +32,7 @@ public sealed class SelfRegistrationService(
     private static readonly TimeSpan ChallengeLifetime = TimeSpan.FromMinutes(5);
 
     public async Task<SelfRegistrationOptionsResponse> StartAsync(
-        RegistrationDetails details, bool confirmDuplicate, CancellationToken cancellationToken)
+        RegistrationDetails details, CancellationToken cancellationToken)
     {
         try
         {
@@ -43,11 +43,9 @@ public sealed class SelfRegistrationService(
             throw new PasskeyRequestException(StatusCodes.Status400BadRequest, "Registration details are invalid.");
         }
 
-        if (!confirmDuplicate && await duplicates.HasDuplicateAsync(details, cancellationToken))
+        if (await duplicates.HasDuplicateAsync(details, cancellationToken))
         {
-            throw new PasskeyRequestException(
-                StatusCodes.Status409Conflict,
-                "An account with these details already exists. Edit the details or confirm the duplicate.");
+            throw DuplicateRegistration();
         }
 
         var accountId = Guid.NewGuid();
@@ -193,6 +191,24 @@ public sealed class SelfRegistrationService(
             return new SelfRegistrationResponse(pending.AccountId);
         }
 
+        if (!db.Database.IsSqlServer()
+            && db.Database.ProviderName != "Microsoft.EntityFrameworkCore.InMemory")
+        {
+            throw new InvalidOperationException("Self-registration requires SQL Server.");
+        }
+        await using var transaction = db.Database.IsSqlServer()
+            ? await db.Database.BeginTransactionAsync(cancellationToken)
+            : null;
+        if (await duplicates.HasDuplicateForUpdateAsync(pending.Details, cancellationToken))
+        {
+            throw DuplicateRegistration();
+        }
+        now = clock.GetUtcNow();
+        if (challenge.ExpiresAt <= now)
+        {
+            throw InvalidChallenge();
+        }
+
         db.AuthorAccounts.Add(new AuthorAccount { Id = pending.AccountId, CreatedAt = now, Version = Guid.NewGuid() });
         db.RegisteredAccountProfiles.Add(new RegisteredAccountProfile
         {
@@ -226,6 +242,10 @@ public sealed class SelfRegistrationService(
         try
         {
             await db.SaveChangesAsync(cancellationToken);
+            if (transaction is not null)
+            {
+                await transaction.CommitAsync(cancellationToken);
+            }
         }
         catch (DbUpdateConcurrencyException)
         {
@@ -241,6 +261,9 @@ public sealed class SelfRegistrationService(
 
     private static PasskeyRequestException InvalidChallenge() =>
         new(StatusCodes.Status401Unauthorized, "The registration challenge is invalid or expired.");
+
+    private static PasskeyRequestException DuplicateRegistration() =>
+        new(StatusCodes.Status409Conflict, "An account with these details already exists. Edit the details to continue.");
 
     private sealed record PendingRegistration(
         Guid ChallengeId, Guid AccountId, RegistrationDetails Details, string OptionsJson);
