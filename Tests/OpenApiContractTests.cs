@@ -35,6 +35,8 @@ public sealed class OpenApiContractTests
         yield return [new PageContentResponse(Guid.Empty, "", "", 0, json)];
         yield return [new AuthorSessionResponse(Guid.Empty, [], "")];
         yield return [new AuthorPasskeyResponse(Guid.Empty, "", default, null, null)];
+        yield return [new DuplicateRegistrationCheckResponse(false)];
+        yield return [new SelfRegistrationResponse(Guid.Empty)];
     }
 
     [Theory]
@@ -179,6 +181,9 @@ public sealed class OpenApiContractTests
         Assert.Null(paths["/api/content/pages"]!["get"]!["security"]);
         Assert.NotNull(paths["/api/content/pages/{pageId}/draft"]!["get"]!["security"]);
         Assert.Null(paths["/api/auth/sign-in/options"]!["post"]!["security"]);
+        Assert.Null(paths["/api/registration/duplicate-check"]!["post"]!["security"]);
+        Assert.Null(paths["/api/registration/passkey/options"]!["post"]!["security"]);
+        Assert.Null(paths["/api/registration/passkey"]!["post"]!["security"]);
         Assert.NotNull(paths["/api/reusable-components/{componentId}/publish"]!["post"]!["security"]);
         Assert.Contains(
             paths["/api/reusable-components/{componentId}/publish"]!["post"]!["parameters"]!.AsArray(),

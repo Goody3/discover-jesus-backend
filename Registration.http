@@ -1,0 +1,53 @@
+@baseUrl = http://localhost:5000
+
+### Check for an identical account (503 unless explicitly enabled)
+POST {{baseUrl}}/api/registration/duplicate-check
+Content-Type: application/json
+
+{
+  "name": "Alex Example",
+  "email": "alex@example.com",
+  "mobile": "+1 555 0100"
+}
+
+### Invalid details
+POST {{baseUrl}}/api/registration/duplicate-check
+Content-Type: application/json
+
+{
+  "name": "",
+  "email": "alex@example.com",
+  "mobile": "+1 555 0100"
+}
+
+### Start self-registration (503 unless explicitly enabled; use fictitious data)
+POST {{baseUrl}}/api/registration/passkey/options
+Content-Type: application/json
+
+{
+  "name": "Alex Example",
+  "email": "alex@example.com",
+  "mobile": "+1 555 0100",
+  "confirmDuplicate": false
+}
+
+### Complete with the challenge ID and continuation from the preceding response
+### and an actual WebAuthn attestation; placeholders below are not valid credentials.
+POST {{baseUrl}}/api/registration/passkey
+Content-Type: application/json
+
+{
+  "challengeId": "00000000-0000-0000-0000-000000000000",
+  "continuation": "replace-with-continuation",
+  "credential": {
+    "id": "replace-with-credential-id",
+    "rawId": "replace-with-credential-id",
+    "type": "public-key",
+    "response": {
+      "attestationObject": "replace-with-attestation",
+      "clientDataJSON": "replace-with-client-data",
+      "transports": []
+    },
+    "clientExtensionResults": {}
+  }
+}

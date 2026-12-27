@@ -49,25 +49,28 @@ if (string.IsNullOrWhiteSpace(relyingPartyId)
         || parsedOrigin.Query.Length != 0
         || parsedOrigin.Fragment.Length != 0
         || !string.Equals(origin, parsedOrigin.GetLeftPart(UriPartial.Authority), StringComparison.Ordinal)
-        || !string.Equals(parsedOrigin.Host, relyingPartyId, StringComparison.OrdinalIgnoreCase)))
+        || !(string.Equals(parsedOrigin.Host, relyingPartyId, StringComparison.OrdinalIgnoreCase)
+            || parsedOrigin.Host.EndsWith("." + relyingPartyId, StringComparison.OrdinalIgnoreCase))))
 {
     throw new InvalidOperationException(
-        "Configure WebAuthn:RPID and exact WebAuthn:Origins matching that relying-party host.");
+        "Configure WebAuthn:RPID and exact WebAuthn:Origins at or below that relying-party host.");
 }
 
 if (builder.Environment.IsProduction()
-    && (webAuthnOrigins.Length != 1
-        || allowedOrigins.Length != 1
-        || !allowedOrigins.ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(webAuthnOrigins)))
+    && (allowedOrigins.Length != 1
+        || !webAuthnOrigins.Contains(allowedOrigins[0], StringComparer.OrdinalIgnoreCase)))
 {
     throw new InvalidOperationException(
-        "Production must configure exactly one matching Cors:AllowedOrigins and WebAuthn:Origins entry.");
+        "Production must configure exactly one Cors:AllowedOrigins entry that is also a WebAuthn:Origins entry.");
 }
 
 builder.Services.AddDbContext<DiscoverJesusDbContext>(options =>
     options.UseSqlServer(connectionString));
 builder.Services.AddScoped<IReusableContentService, ReusableContentService>();
 builder.Services.AddScoped<PasskeyAuthenticationService>();
+builder.Services.AddScoped<IRegistrationDuplicateService, RegistrationDuplicateService>();
+builder.Services.AddScoped<ISelfRegistrationService, SelfRegistrationService>();
+RegistrationDataProtection.Configure(builder.Services, builder.Configuration, builder.Environment);
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddFido2(options =>
 {
@@ -125,6 +128,16 @@ builder.Services.AddRateLimiter(options =>
                 AutoReplenishment = true
             }));
     options.AddPolicy("authentication", context =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            GetClientAddress(context),
+            _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 10,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0,
+                AutoReplenishment = true
+            }));
+    options.AddPolicy("registration-duplicate", context =>
         RateLimitPartition.GetFixedWindowLimiter(
             GetClientAddress(context),
             _ => new FixedWindowRateLimiterOptions
@@ -195,6 +208,7 @@ app.MapGet("/health", () => Results.Ok(new HealthResponse("healthy")))
 app.MapContentEndpoints();
 app.MapReusableContentEndpoints();
 app.MapAuthorAuthenticationEndpoints();
+app.MapRegistrationEndpoints();
 
 app.Run();
 

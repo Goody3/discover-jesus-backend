@@ -12,6 +12,17 @@ public sealed class RequestSchemaFilter : ISchemaFilter
     {
         switch (context.Type.Name)
         {
+            case nameof(DuplicateRegistrationCheckRequest):
+            case nameof(StartSelfRegistrationRequest):
+                SetString(schema, "name", 1, 256, NonWhitespacePattern);
+                SetString(schema, "email", 1, 320, NonWhitespacePattern);
+                SetString(schema, "mobile", 1, 64, NonWhitespacePattern);
+                schema.Required.UnionWith(["name", "email", "mobile"]);
+                break;
+            case nameof(CompleteSelfRegistrationRequest):
+                SetString(schema, "continuation", 1, 16384);
+                schema.Required.UnionWith(["challengeId", "continuation", "credential"]);
+                break;
             case nameof(PageRequest):
                 SetString(schema, "slug", 1, 200, "^[a-z0-9]+(?:-[a-z0-9]+)*$");
                 SetString(schema, "title", 1, 300, NonWhitespacePattern);

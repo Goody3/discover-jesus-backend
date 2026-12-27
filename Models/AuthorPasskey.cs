@@ -31,16 +31,17 @@ public enum AuthorWebAuthnChallengePurpose
     InvitationRegistration = 1,
     AuthenticatedRegistration = 2,
     SignIn = 3,
+    SelfRegistration = 4,
 }
 
 public sealed class AuthorWebAuthnChallenge
 {
     public Guid Id { get; init; }
     public AuthorWebAuthnChallengePurpose Purpose { get; init; }
-    public Guid? AccountId { get; init; }
+    public Guid? AccountId { get; set; }
     public Guid? InvitationId { get; init; }
     public Guid? SessionId { get; init; }
-    public required string OptionsJson { get; init; }
+    public required string OptionsJson { get; set; }
     public DateTimeOffset CreatedAt { get; init; }
     public DateTimeOffset ExpiresAt { get; init; }
     public DateTimeOffset? ConsumedAt { get; set; }
