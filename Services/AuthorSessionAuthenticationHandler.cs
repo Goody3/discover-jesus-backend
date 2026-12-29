@@ -15,6 +15,7 @@ public static class AuthorSessionDefaults
     public const string CookieName = "__Host-DiscoverJesusAuthor";
     public const string SessionIdClaim = "author_session_id";
     public const string CsrfHashClaim = "author_csrf_hash";
+    public const string SiteAdminRole = "SiteAdmin";
 }
 
 public sealed class AuthorSessionAuthenticationHandler(
@@ -72,7 +73,9 @@ public sealed class AuthorSessionAuthenticationHandler(
             .Where(item => item.AccountId == session.AccountId)
             .Select(item => item.Role)
             .ToArrayAsync(Context.RequestAborted);
-        if (roles.Length == 0)
+        var isSiteAdmin = await db.SiteAdministrators.AsNoTracking()
+            .AnyAsync(item => item.AccountId == session.AccountId, Context.RequestAborted);
+        if (roles.Length == 0 && !isSiteAdmin)
         {
             session.RevokedAt = now;
             await db.SaveChangesAsync(Context.RequestAborted);
@@ -89,6 +92,10 @@ public sealed class AuthorSessionAuthenticationHandler(
             new(AuthorSessionDefaults.CsrfHashClaim, session.CsrfTokenHash)
         };
         claims.AddRange(roles.Select(role => new Claim(ClaimTypes.Role, role.ToString())));
+        if (isSiteAdmin)
+        {
+            claims.Add(new Claim(ClaimTypes.Role, AuthorSessionDefaults.SiteAdminRole));
+        }
         var identity = new ClaimsIdentity(claims, Scheme.Name, ClaimTypes.Name, ClaimTypes.Role);
         return AuthenticateResult.Success(new AuthenticationTicket(new ClaimsPrincipal(identity), Scheme.Name));
     }

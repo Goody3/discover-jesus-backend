@@ -23,7 +23,9 @@ public sealed class ResponseSchemaFilter : ISchemaFilter
         typeof(AuthorPasskeyResponse),
         typeof(DuplicateRegistrationCheckResponse),
         typeof(SelfRegistrationOptionsResponse),
-        typeof(SelfRegistrationResponse)
+        typeof(SelfRegistrationResponse),
+        typeof(SiteAdminAccountResponse),
+        typeof(SiteAdminAccountsResponse)
     ];
 
     public void Apply(OpenApiSchema schema, SchemaFilterContext context)

@@ -46,7 +46,7 @@ public static class AuthorAuthenticationEndpoints
 
         var authenticated = auth.MapGroup("")
             .RequireRateLimiting("authoring")
-            .RequireAuthorization("Author")
+            .RequireAuthorization("StudioUser")
             .RequireCsrfProtection();
         authenticated.MapGet("/session", GetSession)
             .WithName("GetAuthorSession")

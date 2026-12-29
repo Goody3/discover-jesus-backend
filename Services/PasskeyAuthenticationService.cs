@@ -535,9 +535,10 @@ public sealed class PasskeyAuthenticationService(
         {
             throw new PasskeyRequestException(StatusCodes.Status401Unauthorized, "The author account is unavailable.");
         }
-        if (!await db.AuthorGrants.AnyAsync(item => item.AccountId == accountId, cancellationToken))
+        if (!await db.AuthorGrants.AnyAsync(item => item.AccountId == accountId, cancellationToken)
+            && !await db.SiteAdministrators.AnyAsync(item => item.AccountId == accountId, cancellationToken))
         {
-            throw new PasskeyRequestException(StatusCodes.Status403Forbidden, "The account has no active authoring grant.");
+            throw new PasskeyRequestException(StatusCodes.Status403Forbidden, "The account has no active Studio grant.");
         }
     }
 
@@ -576,7 +577,7 @@ public sealed class PasskeyAuthenticationService(
         var roles = await GetRolesAsync(accountId, cancellationToken);
         if (roles.Length == 0)
         {
-            throw new PasskeyRequestException(StatusCodes.Status403Forbidden, "The account has no active authoring grant.");
+            throw new PasskeyRequestException(StatusCodes.Status403Forbidden, "The account has no active Studio grant.");
         }
 
         var now = clock.GetUtcNow();
@@ -614,7 +615,13 @@ public sealed class PasskeyAuthenticationService(
             .Where(grant => grant.AccountId == accountId)
             .OrderBy(grant => grant.Role)
             .ToArrayAsync(cancellationToken);
-        return roles.Select(grant => grant.Role.ToString()).ToArray();
+        var result = roles.Select(grant => grant.Role.ToString()).ToList();
+        if (await db.SiteAdministrators.AsNoTracking()
+                .AnyAsync(item => item.AccountId == accountId, cancellationToken))
+        {
+            result.Add(AuthorSessionDefaults.SiteAdminRole);
+        }
+        return result.ToArray();
     }
 
     private async Task RevokePasskeyAsync(

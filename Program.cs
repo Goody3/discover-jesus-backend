@@ -70,6 +70,7 @@ builder.Services.AddScoped<IReusableContentService, ReusableContentService>();
 builder.Services.AddScoped<PasskeyAuthenticationService>();
 builder.Services.AddScoped<IRegistrationDuplicateService, RegistrationDuplicateService>();
 builder.Services.AddScoped<ISelfRegistrationService, SelfRegistrationService>();
+builder.Services.AddScoped<ISiteAdministrationService, SiteAdministrationService>();
 RegistrationDataProtection.Configure(builder.Services, builder.Configuration, builder.Environment);
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddFido2(options =>
@@ -92,6 +93,9 @@ builder.Services.AddAuthorization(options =>
 {
     options.AddPolicy("Author", policy => policy.RequireRole("DraftEditor", "Publisher"));
     options.AddPolicy("Publisher", policy => policy.RequireRole("Publisher"));
+    options.AddPolicy("StudioUser", policy =>
+        policy.RequireRole("DraftEditor", "Publisher", AuthorSessionDefaults.SiteAdminRole));
+    options.AddPolicy("SiteAdmin", policy => policy.RequireRole(AuthorSessionDefaults.SiteAdminRole));
 });
 builder.WebHost.ConfigureKestrel(options =>
     options.Limits.MaxRequestBodySize = maximumRequestBodySize);
@@ -209,6 +213,7 @@ app.MapContentEndpoints();
 app.MapReusableContentEndpoints();
 app.MapAuthorAuthenticationEndpoints();
 app.MapRegistrationEndpoints();
+app.MapSiteAdministrationEndpoints();
 
 app.Run();
 

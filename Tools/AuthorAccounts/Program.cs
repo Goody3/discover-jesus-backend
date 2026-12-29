@@ -9,6 +9,7 @@ const string usage = """
     Usage: AuthorAccounts <expected-server> <expected-database>
              provision | disable <account-id> | grant <account-id> <role> | revoke <account-id> <role>
              invite <account-id> | list-passkeys <account-id> | revoke-passkey <account-id> <passkey-id>
+             bootstrap-site-admin <account-id>
     Roles: DraftEditor, Publisher. Set AuthorAccounts__ConnectionString separately.
     """;
 
@@ -27,7 +28,7 @@ if (args.Length < 3 || (args[2] switch
         "grant" or "revoke" => args.Length != 5 || !Guid.TryParse(args[3], out accountId)
             || accountId == Guid.Empty || !Enum.TryParse(args[4], out role)
             || !Enum.IsDefined(role) || role.ToString() != args[4],
-        "invite" or "list-passkeys" => args.Length != 4
+        "invite" or "list-passkeys" or "bootstrap-site-admin" => args.Length != 4
             || !Guid.TryParse(args[3], out accountId) || accountId == Guid.Empty,
         "revoke-passkey" => args.Length != 5
             || !Guid.TryParse(args[3], out accountId) || accountId == Guid.Empty
@@ -87,6 +88,12 @@ try
         Console.WriteLine($"Provisioning account {newAccountId:D}.");
         await service.ProvisionAsync(newAccountId, actor, cancellation.Token);
         Console.WriteLine($"Provisioned {newAccountId:D} without authoring grants.");
+    }
+    else if (args[2] == "bootstrap-site-admin")
+    {
+        var bootstrap = new SiteAdministratorBootstrapService(db, TimeProvider.System);
+        await bootstrap.BootstrapAsync(accountId, actor, cancellation.Token);
+        Console.WriteLine("Initial Site Admin established and audited.");
     }
     else if (args[2] == "invite")
     {

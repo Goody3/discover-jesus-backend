@@ -44,6 +44,32 @@ publishing the rejected payload.
 
 ## Author account and passkey operations (STORY-019, STORY-025)
 
+### Site Admin work in progress
+
+The local Site Admin implementation has not been deployed or validated against
+the hosted API database login. After an approved migration, the existing
+development database administrator can bootstrap one enabled account that has
+an active passkey:
+
+```sh
+dotnet run --project Tools/AuthorAccounts -- "$DEV_SQL_SERVER" "$DEV_SQL_DATABASE" bootstrap-site-admin "$ACCOUNT_ID"
+```
+
+The command records the original SQL login in an audit record. It refuses to
+bootstrap if a Site Admin or a prior bootstrap audit exists. This does not
+define recovery or exceptional re-bootstrap; those procedures remain open.
+The API login needs read access to accounts, profiles, authoring grants, and
+Site Admin records, plus `EXECUTE` on `dbo.SetAuthoringGrant`, in addition to
+its existing authentication and session permissions. It must not be granted
+general write access to authoring grants, Site Admin records, or account audit
+records for this feature. Actual hosted permissions have not been verified.
+
+The API authenticates the Site Admin and passes the account ID to the
+procedure. SQL Server trusts that supplied ID: anyone able to invoke the
+procedure directly using the API database identity could supply another
+Site Admin's ID. Protect that identity and do not treat procedure audit
+attribution as independent database authentication of the application user.
+
 The separate `AuthorAccounts` tool is for trusted operators only. It provisions
 accounts without grants, changes grants, disables accounts, issues one-time
 24-hour passkey enrollment invitations, and lists or revokes credentials.

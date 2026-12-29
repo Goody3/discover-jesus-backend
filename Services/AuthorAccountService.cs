@@ -56,7 +56,9 @@ public sealed class AuthorAccountService(DiscoverJesusDbContext db, TimeProvider
         var now = clock.GetUtcNow();
         if (!granted && !await db.AuthorGrants.AnyAsync(
                 item => item.AccountId == accountId && item.Role != role,
-                cancellationToken))
+                cancellationToken)
+            && !await db.SiteAdministrators.AnyAsync(
+                item => item.AccountId == accountId, cancellationToken))
         {
             await RevokeSessionsAsync(accountId, now, cancellationToken);
         }

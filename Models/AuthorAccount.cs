@@ -30,6 +30,7 @@ public enum AuthorAccountAction
     InvitationRevoked = 6,
     CredentialRegistered = 7,
     CredentialRevoked = 8,
+    SiteAdministratorBootstrapped = 9,
 }
 
 public sealed class AuthorAccountAudit
