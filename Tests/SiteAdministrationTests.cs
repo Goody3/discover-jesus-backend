@@ -183,7 +183,7 @@ public sealed class SiteAdministrationTests
     [Fact]
     public async Task SqlServerMigrationBootstrapsAndRevokesSessionsWhenGrantsChange()
     {
-        await using var application = await SqlServerIntegrationTestApplication.StartAsync();
+        await using var application = await SqlServerIntegrationTestApplication.StartAsync(allowEmptyCatalog: true);
         await using var scope = application.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<DiscoverJesusDbContext>();
         var now = DateTimeOffset.UtcNow;
