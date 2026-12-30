@@ -250,7 +250,7 @@ public sealed class SiteAdministrationTests
             .Where(audit => audit.AccountId == targetId).OrderBy(audit => audit.Id).ToArrayAsync();
         Assert.Equal(new[] { AuthorAccountAction.Granted, AuthorAccountAction.Revoked },
             audits.Select(audit => audit.Action));
-        Assert.All(audits, audit => Assert.Equal(adminId.ToString(), audit.Actor));
+        Assert.All(audits, audit => Assert.Equal(adminId, Guid.Parse(audit.Actor)));
     }
 
     private sealed class SiteAdministrationTestApplication : WebApplicationFactory<Program>
