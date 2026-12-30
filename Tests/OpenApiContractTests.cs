@@ -37,6 +37,8 @@ public sealed class OpenApiContractTests
         yield return [new AuthorPasskeyResponse(Guid.Empty, "", default, null, null)];
         yield return [new DuplicateRegistrationCheckResponse(false)];
         yield return [new SelfRegistrationResponse(Guid.Empty)];
+        yield return [new SiteAdminAccountResponse(Guid.Empty, null, false, [])];
+        yield return [new SiteAdminAccountsResponse([], false)];
     }
 
     [Theory]
@@ -65,6 +67,17 @@ public sealed class OpenApiContractTests
                 Assert.NotNull(body[name]);
             }
         }
+    }
+
+    [Fact]
+    public async Task GrantRequestRequiresANonNullableBoolean()
+    {
+        await using var factory = new ContractTestApplication();
+        using var client = factory.CreateClient();
+        var document = JsonNode.Parse(await client.GetStringAsync("/swagger/v1/swagger.json"))!;
+        var schema = document["components"]!["schemas"]!["SetAuthoringGrantRequest"]!;
+        Assert.Contains("granted", schema["required"]!.AsArray().Select(value => value!.GetValue<string>()));
+        Assert.NotEqual(true, schema["properties"]!["granted"]!["nullable"]?.GetValue<bool>());
     }
 
     [Fact]

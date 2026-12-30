@@ -190,6 +190,54 @@ public sealed class RegistrationEndpointTests
     }
 
     [Fact]
+    public async Task SiteAdminOnlySessionCanManageOwnSessionButNotAuthorContent()
+    {
+        await using var factory = new RegistrationTestApplication(true);
+        using var client = factory.CreateClient();
+        var accountId = Guid.NewGuid();
+        var passkeyId = Guid.NewGuid();
+        var token = AuthorAuthenticationPrimitives.CreateToken();
+        var now = DateTimeOffset.UtcNow;
+        await using (var scope = factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<DiscoverJesusDbContext>();
+            db.AuthorAccounts.Add(new AuthorAccount { Id = accountId, CreatedAt = now, Version = Guid.NewGuid() });
+            db.SiteAdministrators.Add(new SiteAdministrator { AccountId = accountId, CreatedAt = now });
+            db.AuthorPasskeys.Add(new AuthorPasskey
+            {
+                Id = passkeyId, AccountId = accountId, CredentialId = [1, 2, 3],
+                CredentialIdHash = AuthorAuthenticationPrimitives.HashCredentialId([1, 2, 3]),
+                PublicKey = [4, 5, 6], Name = "Test passkey", CreatedAt = now
+            });
+            db.AuthorWebSessions.Add(new AuthorWebSession
+            {
+                Id = Guid.NewGuid(), AccountId = accountId, CredentialId = passkeyId,
+                SessionTokenHash = AuthorAuthenticationPrimitives.HashToken(token),
+                CsrfTokenHash = AuthorAuthenticationPrimitives.HashToken(AuthorAuthenticationPrimitives.CreateToken()),
+                CreatedAt = now, LastActivityAt = now, ExpiresAt = now.AddHours(1)
+            });
+            await db.SaveChangesAsync();
+        }
+
+        client.DefaultRequestHeaders.Add("Cookie", $"{AuthorSessionDefaults.CookieName}={token}");
+        using var session = await client.GetAsync("/api/auth/session");
+        Assert.Equal(HttpStatusCode.OK, session.StatusCode);
+        var result = await session.Content.ReadFromJsonAsync<AuthorSessionResponse>();
+        Assert.Equal(new[] { "SiteAdmin" }, result!.Roles);
+        using var authoring = await client.GetAsync("/api/pages/");
+        Assert.Equal(HttpStatusCode.Forbidden, authoring.StatusCode);
+
+        await using (var scope = factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<DiscoverJesusDbContext>();
+            db.SiteAdministrators.Remove(await db.SiteAdministrators.SingleAsync(item => item.AccountId == accountId));
+            await db.SaveChangesAsync();
+        }
+        using var revoked = await client.GetAsync("/api/auth/session");
+        Assert.Equal(HttpStatusCode.Unauthorized, revoked.StatusCode);
+    }
+
+    [Fact]
     public async Task SelfRegistrationIsDisabledByDefault()
     {
         await using var factory = new RegistrationTestApplication(true);

@@ -12,6 +12,10 @@ public sealed class RequestSchemaFilter : ISchemaFilter
     {
         switch (context.Type.Name)
         {
+            case nameof(SetAuthoringGrantRequest):
+                GetProperty(schema, "granted").Nullable = false;
+                schema.Required.Add("granted");
+                break;
             case nameof(DuplicateRegistrationCheckRequest):
             case nameof(StartSelfRegistrationRequest):
                 SetString(schema, "name", 1, 256, NonWhitespacePattern);

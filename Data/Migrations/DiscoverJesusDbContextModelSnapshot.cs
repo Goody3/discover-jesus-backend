@@ -106,7 +106,7 @@ namespace DiscoverJesus.Api.Data.Migrations
 
                     b.ToTable("AuthorAccountAudits", t =>
                         {
-                            t.HasCheckConstraint("CK_AuthorAccountAudits_ActionRole", "([Action] IN (1, 4, 5, 6, 7, 8) AND [Role] IS NULL) OR ([Action] IN (2, 3) AND [Role] IS NOT NULL AND [Role] IN (1, 2))");
+                            t.HasCheckConstraint("CK_AuthorAccountAudits_ActionRole", "([Action] IN (1, 4, 5, 6, 7, 8, 9) AND [Role] IS NULL) OR ([Action] IN (2, 3) AND [Role] IS NOT NULL AND [Role] IN (1, 2))");
                         });
                 });
 
@@ -736,6 +736,19 @@ namespace DiscoverJesus.Api.Data.Migrations
                         });
                 });
 
+            modelBuilder.Entity("DiscoverJesus.Api.Models.SiteAdministrator", b =>
+                {
+                    b.Property<Guid>("AccountId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("datetimeoffset");
+
+                    b.HasKey("AccountId");
+
+                    b.ToTable("SiteAdministrators");
+                });
+
             modelBuilder.Entity("DiscoverJesus.Api.Models.ActionDefinition", b =>
                 {
                     b.HasOne("DiscoverJesus.Api.Models.Component", "Component")
@@ -942,6 +955,15 @@ namespace DiscoverJesus.Api.Data.Migrations
                     b.Navigation("MigratedRevision");
 
                     b.Navigation("SourceRevision");
+                });
+
+            modelBuilder.Entity("DiscoverJesus.Api.Models.SiteAdministrator", b =>
+                {
+                    b.HasOne("DiscoverJesus.Api.Models.AuthorAccount", null)
+                        .WithOne()
+                        .HasForeignKey("DiscoverJesus.Api.Models.SiteAdministrator", "AccountId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("DiscoverJesus.Api.Models.Component", b =>

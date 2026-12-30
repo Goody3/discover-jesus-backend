@@ -44,6 +44,44 @@ publishing the rejected payload.
 
 ## Author account and passkey operations (STORY-019, STORY-025)
 
+### Site Admin work in progress
+
+The Site Admin checkpoint was deployed to development and its grant workflow
+was spot-checked. Effective permissions of the intended API database user were
+checked by impersonation; the identity used by the hosted application was not
+independently verified. The initial administrator was established by guarded
+SQL; the bootstrap command and exceptional recovery remain unverified on the
+host. After an approved migration, the existing
+development database administrator can use the command to bootstrap one
+enabled account that has an active passkey:
+
+```sh
+dotnet run --project Tools/AuthorAccounts -- "$DEV_SQL_SERVER" "$DEV_SQL_DATABASE" bootstrap-site-admin "$ACCOUNT_ID"
+```
+
+The command records the original SQL login in an audit record. It refuses to
+bootstrap if a Site Admin or a prior bootstrap audit exists. This does not
+define recovery or exceptional re-bootstrap; those procedures remain open.
+The API login needs read access to accounts, profiles, authoring grants, and
+Site Admin records, plus `EXECUTE` on `dbo.SetAuthoringGrant`, in addition to
+its existing authentication and session permissions. It must not be granted
+general write access to authoring grants, Site Admin records, or account audit
+records for this feature. A read-only development check found that the existing
+API database user already has account-audit insert permission for existing
+workflows, but lacks audit update and delete and direct grant insert and delete.
+After the migration, impersonation of the API user confirmed SELECT on the
+Site Admin table and EXECUTE on the procedure, while direct insert and delete
+on the Site Admin and author-grant tables remained denied. Hosted Site Admin
+grant and revoke operations were also exercised.
+
+The API authenticates the Site Admin and passes the account ID to the
+procedure. SQL Server trusts that supplied ID: anyone able to invoke the
+procedure directly using the API database identity could supply another
+Site Admin's ID. Protect that identity and do not treat procedure audit
+attribution as independent database authentication of the application user.
+The existing audit insert permission also means that database access using the
+API identity could create misleading audit entries.
+
 The separate `AuthorAccounts` tool is for trusted operators only. It provisions
 accounts without grants, changes grants, disables accounts, issues one-time
 24-hour passkey enrollment invitations, and lists or revokes credentials.
@@ -512,14 +550,15 @@ not connect to the database. The existing service unit tests continue using EF
 Core InMemory; endpoint integration tests run through `WebApplicationFactory`
 against SQL Server.
 
-### Targeted registration tests in an existing empty disposable catalog
+### Targeted tests in an existing empty disposable catalog
 
 For a provider that cannot create databases through `master`, the
 `SqlServerMigrationAllowsIdenticalUnverifiedProfiles`,
 `SqlServerSelfRegistrationCreatesGrantlessAccountsAndSupportsRetry`,
 `SqlServerConcurrentCompletionAndFailedSaveRemainAtomic`,
-`SqlServerSelfRegisteredPasskeyCanSignInToStudioOnlyAfterAuthoringGrant`, and
-`SqlServerSelfRegisteredAuthorCanRecoverWithOperatorInvitation`
+`SqlServerSelfRegisteredPasskeyCanSignInToStudioOnlyAfterAuthoringGrant`,
+`SqlServerSelfRegisteredAuthorCanRecoverWithOperatorInvitation`, and
+`SqlServerMigrationBootstrapsAndRevokesSessionsWhenGrantsChange`
 tests support an opt-in existing-catalog mode. Run only one per empty catalog.
 Use only a catalog dedicated to the selected test, never
 an application, shared, or production database. The operator must confirm
@@ -574,6 +613,14 @@ revocation, replacement enrollment, invitation replay, and retained account
 and grant. It cannot verify the operator's real-world identity checks or record
 handling. The owner reported that this SQL-backed test passed against the
 disposable catalog on 2026-12-22.
+
+`SqlServerMigrationBootstrapsAndRevokesSessionsWhenGrantsChange` checks the
+actual EF migration, bootstrap service, grant procedure call, audit records,
+and session revocation using synthetic accounts. It has not yet been run on
+SQL Server and does not check the hosted API login or bootstrap concurrency.
+The platform owner made running this isolated test optional for EPIC-004 in the
+startup development environment; hosted access and deployment still need
+verification.
 
 The test verifies the catalog name and metadata visibility, obtains a
 catalog-scoped application lock against concurrent runs of this workflow, and

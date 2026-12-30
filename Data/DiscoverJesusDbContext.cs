@@ -21,6 +21,7 @@ public sealed class DiscoverJesusDbContext(DbContextOptions<DiscoverJesusDbConte
     public DbSet<AuthorAccount> AuthorAccounts => Set<AuthorAccount>();
     public DbSet<RegisteredAccountProfile> RegisteredAccountProfiles => Set<RegisteredAccountProfile>();
     public DbSet<AuthorGrant> AuthorGrants => Set<AuthorGrant>();
+    public DbSet<SiteAdministrator> SiteAdministrators => Set<SiteAdministrator>();
     public DbSet<AuthorAccountAudit> AuthorAccountAudits => Set<AuthorAccountAudit>();
     public DbSet<AuthorPasskeyInvitation> AuthorPasskeyInvitations => Set<AuthorPasskeyInvitation>();
     public DbSet<AuthorPasskey> AuthorPasskeys => Set<AuthorPasskey>();
@@ -59,6 +60,15 @@ public sealed class DiscoverJesusDbContext(DbContextOptions<DiscoverJesusDbConte
                 "CK_AuthorGrants_Role", "[Role] IN (1, 2)"));
         });
 
+        modelBuilder.Entity<SiteAdministrator>(entity =>
+        {
+            entity.HasKey(administrator => administrator.AccountId);
+            entity.Property(administrator => administrator.AccountId).ValueGeneratedNever();
+            entity.HasOne<AuthorAccount>().WithOne()
+                .HasForeignKey<SiteAdministrator>(administrator => administrator.AccountId)
+                .OnDelete(DeleteBehavior.NoAction);
+        });
+
         modelBuilder.Entity<AuthorAccountAudit>(entity =>
         {
             entity.HasKey(audit => audit.Id);
@@ -66,7 +76,7 @@ public sealed class DiscoverJesusDbContext(DbContextOptions<DiscoverJesusDbConte
             entity.HasOne<AuthorAccount>().WithMany().HasForeignKey(audit => audit.AccountId)
                 .OnDelete(DeleteBehavior.NoAction);
             entity.ToTable(table => table.HasCheckConstraint("CK_AuthorAccountAudits_ActionRole",
-                "([Action] IN (1, 4, 5, 6, 7, 8) AND [Role] IS NULL) OR " +
+                "([Action] IN (1, 4, 5, 6, 7, 8, 9) AND [Role] IS NULL) OR " +
                 "([Action] IN (2, 3) AND [Role] IS NOT NULL AND [Role] IN (1, 2))"));
         });
 
